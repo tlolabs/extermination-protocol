@@ -28,6 +28,7 @@
     "out/**",
     "build/**",
     "dist/**",
+    "dist-dreamhost/**",
     "coverage/**",
     "next-env.d.ts"
   ],
