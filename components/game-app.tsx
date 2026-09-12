@@ -1,10 +1,10 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Crosshair, Gamepad2, LockKeyhole, Radio, Settings, Shield, ShoppingCart, Skull, Users } from 'lucide-react';
-import { GameCanvas, type MissionOutcome } from './game-canvas';
+import { ChevronLeft, Crosshair, Gamepad2, LockKeyhole, Pause, Radio, RotateCcw, Settings, Shield, ShoppingCart, Skull, Users } from 'lucide-react';
+import { GameCanvas, type MissionController, type MissionOutcome } from './game-canvas';
 import {
-  MISSION_ORDER, MISSIONS, WEAPONS, createDefaultSave, isMissionUnlocked, migrateSave, purchaseUpgrade, purchaseWeaponUpgrade, unlockDisintegrator, unlockMinigun,
+  MISSION_ORDER, MISSIONS, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked, migrateSave, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, resetSave, unlockDisintegrator, unlockMinigun,
   upgradeCost, type Difficulty, type KeyBindings, type MissionId, type SaveGameV1, type SpecialistId, type WeaponId,
 } from '@/lib/game-model';
 
@@ -35,9 +35,29 @@ export default function GameApp() {
   const [outcome, setOutcome] = useState<MissionOutcome | null>(null);
   const [rewardFirstClear, setRewardFirstClear] = useState(false);
   const [notice, setNotice] = useState('');
+  const [missionKey, setMissionKey] = useState(0);
+  const [paused, setPaused] = useState(false);
+  const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
+  const missionControllerRef = useRef<MissionController | null>(null);
   const codeBuffer = useRef('');
   const preMission = useRef(save);
   const latestSave = useRef(save);
+
+  useEffect(() => {
+    if (screen !== 'mission' || !paused) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        if (pauseSettingsOpen) {
+          setPauseSettingsOpen(false);
+        } else {
+          missionControllerRef.current?.togglePause(false);
+          setPaused(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleEscape);
+    return () => window.removeEventListener('keydown', handleEscape);
+  }, [screen, paused, pauseSettingsOpen]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -81,6 +101,9 @@ export default function GameApp() {
     if (!isMissionUnlocked(save, missionId)) return;
     preMission.current = structuredClone(save);
     setOutcome(null);
+    setPaused(false);
+    setPauseSettingsOpen(false);
+    setMissionKey((k) => k + 1);
     setScreen('mission');
   };
 
@@ -138,13 +161,114 @@ export default function GameApp() {
   if (!ready) return <main className="command-screen loading-screen"><div className="loading-mark"><Crosshair /> Establishing command link…</div></main>;
 
   if (screen === 'mission') {
+    const interactLabel = missionId === 'zero-hour' ? 'interact / revive' : 'revive';
     return (
       <main className="mission-shell" style={{ '--ui-scale': save.settings.uiScale } as React.CSSProperties}>
-        <GameCanvas missionId={missionId} save={save} players={players} soloRole={soloRole} difficulty={difficulty} onCheckpoint={setSave} onFinish={finishMission} />
-        <button className="field-exit" onClick={() => setScreen('title')}><ChevronLeft size={16} /> Abort operation</button>
-        <div className="control-legend">
-          <span><kbd>{save.settings.bindings.p1Up}/{save.settings.bindings.p1Left}/{save.settings.bindings.p1Down}/{save.settings.bindings.p1Right}</kbd> move</span><span><kbd>{save.settings.bindings.p1Fire}</kbd> fire</span><span><kbd>{save.settings.bindings.p1Ability}</kbd> ability</span><span><kbd>{save.settings.bindings.p1Revive}</kbd> revive</span><span><kbd>1–4</kbd> weapons</span>
+        <GameCanvas
+          key={missionKey}
+          missionId={missionId}
+          save={save}
+          players={players}
+          soloRole={soloRole}
+          difficulty={difficulty}
+          onCheckpoint={setSave}
+          onFinish={finishMission}
+          onPauseToggle={(isPaused) => setPaused(isPaused)}
+          onReady={(controller) => { missionControllerRef.current = controller; }}
+        />
+        <div className="field-controls">
+          <button
+            className="field-btn"
+            onClick={() => {
+              missionControllerRef.current?.togglePause(true);
+              setPaused(true);
+            }}
+            aria-label="Pause operation"
+          >
+            <Pause size={15} /> Pause
+          </button>
+          <button
+            className="field-btn"
+            onClick={() => {
+              missionControllerRef.current?.togglePause(true);
+              setPaused(true);
+            }}
+            aria-label="Abort operation"
+          >
+            <ChevronLeft size={15} /> Abort
+          </button>
         </div>
+        <div className="control-legend">
+          <span><kbd>{save.settings.bindings.p1Up}/{save.settings.bindings.p1Left}/{save.settings.bindings.p1Down}/{save.settings.bindings.p1Right}</kbd> move</span>
+          <span><kbd>{save.settings.bindings.p1Fire}</kbd> fire</span>
+          <span><kbd>{save.settings.bindings.p1Ability}</kbd> ability</span>
+          <span><kbd>{save.settings.bindings.p1Revive}</kbd> {interactLabel}</span>
+          <span><kbd>1–4</kbd> weapons</span>
+          <span><kbd>ESC</kbd> pause</span>
+        </div>
+
+        {paused && (
+          <dialog open className="pause-overlay" aria-label="Tactical Pause">
+            <div className="pause-card">
+              <span className="eyebrow">TACTICAL PAUSE</span>
+              <h2>Operation Suspended</h2>
+              <p className="panel-copy">Exclusion zone active. Status preserved at current checkpoint.</p>
+              {!pauseSettingsOpen ? (
+                <div className="pause-actions">
+                  <button
+                    className="primary-action"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      missionControllerRef.current?.togglePause(false);
+                      setPaused(false);
+                    }}
+                  >
+                    Resume Operation <span>→</span>
+                  </button>
+                  <button
+                    className="secondary-action"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      missionControllerRef.current?.togglePause(false);
+                      setPaused(false);
+                      setMissionKey((k) => k + 1);
+                    }}
+                  >
+                    <RotateCcw size={16} /> Restart Mission
+                  </button>
+                  <button
+                    className="secondary-action"
+                    style={{ width: '100%' }}
+                    onClick={() => setPauseSettingsOpen(true)}
+                  >
+                    <Settings size={16} /> Tactical Settings
+                  </button>
+                  <button
+                    className="secondary-action danger-action"
+                    style={{ width: '100%' }}
+                    onClick={() => {
+                      setPaused(false);
+                      setScreen('title');
+                    }}
+                  >
+                    <ChevronLeft size={16} /> Abort Operation
+                  </button>
+                </div>
+              ) : (
+                <div className="pause-settings-container">
+                  <SettingsPanel save={save} onChange={setSave} />
+                  <button
+                    className="secondary-action"
+                    style={{ width: '100%', marginTop: '16px' }}
+                    onClick={() => setPauseSettingsOpen(false)}
+                  >
+                    <ChevronLeft size={16} /> Return to Pause Menu
+                  </button>
+                </div>
+              )}
+            </div>
+          </dialog>
+        )}
       </main>
     );
   }
@@ -167,6 +291,19 @@ export default function GameApp() {
           </div>
           <div className="action-row wrap-actions">
             <button className="primary-action" onClick={() => setScreen('setup')}>{checkpointAvailable ? 'Resume operation' : 'Begin extermination'} <span>↗</span></button>
+            {checkpointAvailable && (
+              <button
+                className="secondary-action"
+                onClick={() => {
+                  setSave(clearCheckpoint(save));
+                  setNotice('CHECKPOINT DISCARDED · FRESH OPERATION READY');
+                  window.setTimeout(() => setNotice(''), 3500);
+                }}
+                title="Discard saved checkpoint and begin from the mission outset"
+              >
+                <RotateCcw size={16} /> Restart operation
+              </button>
+            )}
             <button className="secondary-action" onClick={() => setScreen('armory')}><ShoppingCart size={18} /> Armory</button>
             <button className="icon-action" onClick={() => setScreen('settings')} aria-label="Settings"><Settings size={20} /></button>
           </div>
@@ -182,6 +319,25 @@ export default function GameApp() {
       {screen === 'setup' && (
         <Panel title="Deployment" kicker="Squad configuration" onBack={() => setScreen('title')}>
           <p className="panel-copy"><b>{mission.name}:</b> {mission.objective}. Choose how the strike team enters the exclusion zone.</p>
+          {checkpointAvailable && (
+            <div className="checkpoint-banner">
+              <div>
+                <span className="eyebrow">FIELD CHECKPOINT DETECTED</span>
+                <p>Objective progress: {save.checkpoint?.completedObjectives ?? save.checkpoint?.destroyedNests ?? 0} / {mission.objectiveCount} secured</p>
+              </div>
+              <button
+                type="button"
+                className="secondary-action small-action"
+                onClick={() => {
+                  setSave(clearCheckpoint(save));
+                  setNotice('CHECKPOINT DISCARDED');
+                  window.setTimeout(() => setNotice(''), 2500);
+                }}
+              >
+                <RotateCcw size={14} /> Discard Checkpoint
+              </button>
+            </div>
+          )}
           <ChoiceRow label="Operators">
             <Choice active={players === 1} onClick={() => setPlayers(1)} icon={<Shield size={19} />} title="Solo + AI" detail="Your partner acts independently" />
             <Choice active={players === 2} onClick={() => setPlayers(2)} icon={<Users size={19} />} title="Local co-op" detail="Keyboard and gamepads" />
@@ -256,6 +412,10 @@ function Choice({ active, onClick, icon, title, detail }: { active: boolean; onC
 }
 
 function SettingsPanel({ save, onChange }: { save: SaveGameV1; onChange: (save: SaveGameV1) => void }) {
+  const [authCode, setAuthCode] = useState('');
+  const [authNotice, setAuthNotice] = useState<{ text: string; error?: boolean } | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+
   const update = <K extends keyof SaveGameV1['settings']>(key: K, value: SaveGameV1['settings'][K]) => onChange({ ...save, settings: { ...save.settings, [key]: value } });
   const checks = [['screenShake','Screen shake'],['flashes','Bright flashes'],['blood','Stylized blood'],['colorSafe','Color-safe markers'],['subtitles','Radio subtitles']] as const;
   const bindingRows: Array<[keyof KeyBindings, string]> = [
@@ -263,17 +423,145 @@ function SettingsPanel({ save, onChange }: { save: SaveGameV1; onChange: (save: 
     ['p2Up','P2 up'],['p2Down','P2 down'],['p2Left','P2 left'],['p2Right','P2 right'],['p2Fire','P2 fire'],['p2Ability','P2 ability'],['p2Revive','P2 revive'],
   ];
   const bind = (key: keyof KeyBindings, value: string) => update('bindings', { ...save.settings.bindings, [key]: value });
-  return <div className="settings-list"><div className="setting-row"><span><b>Aim assist range</b><small>Auto-target acquisition distance</small></span><input aria-label="Aim assist range" type="range" min="0.7" max="1.25" step="0.05" value={save.settings.aimAssist} onChange={(event) => update('aimAssist', Number(event.target.value))} /><output>{Math.round(save.settings.aimAssist * 100)}%</output></div><div className="setting-row"><span><b>Interface scale</b><small>Mission HUD size</small></span><input aria-label="Interface scale" type="range" min="0.8" max="1.25" step="0.05" value={save.settings.uiScale} onChange={(event) => update('uiScale', Number(event.target.value))} /><output>{Math.round(save.settings.uiScale * 100)}%</output></div><div className="setting-row"><span><b>Combat sound</b><small>Weapons, impacts, and alerts</small></span><input aria-label="Combat sound volume" type="range" min="0" max="1" step="0.05" value={save.settings.soundVolume} onChange={(event) => update('soundVolume', Number(event.target.value))} /><output>{Math.round(save.settings.soundVolume * 100)}%</output></div><div className="setting-row"><span><b>Threat music</b><small>Adaptive battlefield pulse</small></span><input aria-label="Threat music volume" type="range" min="0" max="1" step="0.05" value={save.settings.musicVolume} onChange={(event) => update('musicVolume', Number(event.target.value))} /><output>{Math.round(save.settings.musicVolume * 100)}%</output></div>{checks.map(([key,label]) => <div className="setting-row" key={key}><span><b>{label}</b></span><input aria-label={label} type="checkbox" checked={save.settings[key]} onChange={(event) => update(key, event.target.checked)} /></div>)}<div className="controls-reference"><h3>Keyboard bindings</h3><p>Click a key, then press its replacement. Weapon slots remain <kbd>1–4</kbd>.</p><div className="binding-grid">{bindingRows.map(([key,label]) => <div key={key}><span>{label}</span><BindingButton value={save.settings.bindings[key]} onBind={(value) => bind(key,value)} /></div>)}</div><p><Gamepad2 size={15} /> Gamepad: left stick, A fire, B ability, X revive, D-pad weapons</p></div></div>;
+
+  const handleAuthSubmit = (e: React.SyntheticEvent) => {
+    e.preventDefault();
+    if (authCode.trim().toUpperCase() === 'DUST2DUST') {
+      onChange(unlockDisintegrator(save));
+      setAuthNotice({ text: 'CLASSIFIED WEAPON AUTHORIZED · VX DISINTEGRATOR' });
+      setAuthCode('');
+    } else {
+      setAuthNotice({ text: 'CLEARANCE REJECTED · INVALID CODE', error: true });
+    }
+  };
+
+  return (
+    <div className="settings-list">
+      <div className="setting-row">
+        <span><b>Aim assist range</b><small>Auto-target acquisition distance</small></span>
+        <input aria-label="Aim assist range" type="range" min="0.7" max="1.25" step="0.05" value={save.settings.aimAssist} onChange={(event) => update('aimAssist', Number(event.target.value))} />
+        <output>{Math.round(save.settings.aimAssist * 100)}%</output>
+      </div>
+      <div className="setting-row">
+        <span><b>Interface scale</b><small>Mission HUD size</small></span>
+        <input aria-label="Interface scale" type="range" min="0.8" max="1.25" step="0.05" value={save.settings.uiScale} onChange={(event) => update('uiScale', Number(event.target.value))} />
+        <output>{Math.round(save.settings.uiScale * 100)}%</output>
+      </div>
+      <div className="setting-row">
+        <span><b>Combat sound</b><small>Weapons, impacts, and alerts</small></span>
+        <input aria-label="Combat sound volume" type="range" min="0" max="1" step="0.05" value={save.settings.soundVolume} onChange={(event) => update('soundVolume', Number(event.target.value))} />
+        <output>{Math.round(save.settings.soundVolume * 100)}%</output>
+      </div>
+      <div className="setting-row">
+        <span><b>Threat music</b><small>Adaptive battlefield pulse</small></span>
+        <input aria-label="Threat music volume" type="range" min="0" max="1" step="0.05" value={save.settings.musicVolume} onChange={(event) => update('musicVolume', Number(event.target.value))} />
+        <output>{Math.round(save.settings.musicVolume * 100)}%</output>
+      </div>
+      {checks.map(([key, label]) => (
+        <label className="setting-row" key={key} htmlFor={`setting-${key}`}>
+          <span><b>{label}</b></span>
+          <input
+            id={`setting-${key}`}
+            aria-label={label}
+            type="checkbox"
+            checked={save.settings[key]}
+            onChange={(event) => update(key, event.target.checked)}
+          />
+        </label>
+      ))}
+
+      <div className="controls-reference">
+        <h3>Keyboard bindings</h3>
+        <p>Click a key, then press its replacement. Weapon slots remain <kbd>1–4</kbd>.</p>
+        <div className="binding-grid">
+          {bindingRows.map(([key, label]) => (
+            <div key={key}>
+              <span>{label}</span>
+              <BindingButton label={label} value={save.settings.bindings[key]} onBind={(value) => bind(key, value)} />
+            </div>
+          ))}
+        </div>
+        <p><Gamepad2 size={15} /> Gamepad: left stick, A fire, B ability, X revive, D-pad weapons</p>
+      </div>
+
+      <div className="auth-box">
+        <h4>Command Clearance</h4>
+        <p>Enter tactical override or classified authorization codes.</p>
+        <form className="auth-form" onSubmit={handleAuthSubmit}>
+          <input
+            className="auth-input"
+            aria-label="Command clearance code"
+            placeholder="ENTER CLEARANCE CODE"
+            value={authCode}
+            onChange={(e) => {
+              setAuthCode(e.target.value);
+              if (authNotice) setAuthNotice(null);
+            }}
+          />
+          <button type="submit" className="auth-submit">Authorize</button>
+        </form>
+        {authNotice && (
+          <div className={`auth-feedback ${authNotice.error ? 'error' : ''}`}>
+            {authNotice.text}
+          </div>
+        )}
+      </div>
+
+      <div className="danger-section">
+        <h4>Campaign Data</h4>
+        <p>Reset all campaign progress, weapon masteries, and supply points. Custom keyboard bindings and accessibility settings are preserved.</p>
+        {!confirmReset ? (
+          <button
+            type="button"
+            className="danger-button"
+            onClick={() => setConfirmReset(true)}
+          >
+            Reset Campaign Progress
+          </button>
+        ) : (
+          <div className="action-row" style={{ marginTop: '8px' }}>
+            <button
+              type="button"
+              className="danger-button"
+              onClick={() => {
+                onChange(resetSave(true, save));
+                setConfirmReset(false);
+              }}
+            >
+              Confirm Reset Campaign
+            </button>
+            <button
+              type="button"
+              className="secondary-action small-action"
+              onClick={() => setConfirmReset(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-function phaserKey(code: string) {
-  const named: Record<string,string> = { Space:'SPACE', ArrowUp:'UP', ArrowDown:'DOWN', ArrowLeft:'LEFT', ArrowRight:'RIGHT', Enter:'ENTER', ShiftLeft:'SHIFT', ShiftRight:'SHIFT', ControlLeft:'CTRL', ControlRight:'CTRL', NumpadEnter:'NUMPAD_ENTER', Numpad0:'NUMPAD_ZERO', Numpad1:'NUMPAD_ONE', Numpad2:'NUMPAD_TWO', Numpad3:'NUMPAD_THREE', Numpad4:'NUMPAD_FOUR', Numpad5:'NUMPAD_FIVE', Numpad6:'NUMPAD_SIX', Numpad7:'NUMPAD_SEVEN', Numpad8:'NUMPAD_EIGHT', Numpad9:'NUMPAD_NINE' };
-  if (named[code]) return named[code];
-  if (code.startsWith('Key')) return code.slice(3).toUpperCase();
-  return code.toUpperCase();
-}
 
-function BindingButton({ value, onBind }: { value: string; onBind: (value: string) => void }) {
+function BindingButton({ label, value, onBind }: { label: string; value: string; onBind: (value: string) => void }) {
   const [listening, setListening] = useState(false);
-  return <button className={listening ? 'listening' : ''} onClick={() => setListening(true)} onBlur={() => setListening(false)} onKeyDown={(event) => { if (!listening) return; event.preventDefault(); onBind(phaserKey(event.code)); setListening(false); event.currentTarget.blur(); }}>{listening ? 'PRESS KEY' : value.replaceAll('_',' ')}</button>;
+  return (
+    <button
+      aria-label={`Change binding for ${label}, currently ${value}`}
+      className={listening ? 'listening' : ''}
+      onClick={() => setListening(true)}
+      onBlur={() => setListening(false)}
+      onKeyDown={(event) => {
+        if (!listening) return;
+        event.preventDefault();
+        onBind(phaserKey(event.code));
+        setListening(false);
+        event.currentTarget.blur();
+      }}
+    >
+      {listening ? 'PRESS KEY' : value.replaceAll('_', ' ')}
+    </button>
+  );
 }

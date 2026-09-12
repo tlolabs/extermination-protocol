@@ -13,6 +13,10 @@ export interface MissionOutcome {
   won: boolean;
 }
 
+export interface MissionController {
+  togglePause: (force?: boolean) => void;
+}
+
 export interface GameCanvasProps {
   missionId: MissionId;
   save: SaveGameV1;
@@ -21,6 +25,8 @@ export interface GameCanvasProps {
   difficulty: Difficulty;
   onCheckpoint: (save: SaveGameV1) => void;
   onFinish: (outcome: MissionOutcome) => void;
+  onPauseToggle?: (paused: boolean) => void;
+  onReady?: (controller: MissionController) => void;
 }
 
 export function GameCanvas(props: GameCanvasProps) {
@@ -28,14 +34,20 @@ export function GameCanvas(props: GameCanvasProps) {
   const deployment = useRef(props);
 
   useEffect(() => {
+    deployment.current = props;
+  });
+
+  useEffect(() => {
     let disposed = false;
-    let destroy: (() => void) | undefined;
+    let controller: { destroy: () => void; togglePause: (force?: boolean) => void } | undefined;
     void import('@/lib/phaser-mission').then(({ createMissionGame }) => {
       if (disposed || !hostRef.current) return;
-      destroy = createMissionGame(hostRef.current, deployment.current);
+      controller = createMissionGame(hostRef.current, deployment.current);
+      deployment.current.onReady?.({ togglePause: controller.togglePause });
     });
-    return () => { disposed = true; destroy?.(); };
+    return () => { disposed = true; controller?.destroy(); };
   }, []); // Mission props are deployment-time snapshots.
 
-  return <div ref={hostRef} className="game-canvas" aria-label="Extermination Protocol battlefield" />;
+  return <section ref={hostRef} className="game-canvas" aria-label="Extermination Protocol battlefield" />;
 }
+

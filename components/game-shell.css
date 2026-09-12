@@ -141,8 +141,40 @@
 .mission-shell { --ui-scale:1; position:fixed; inset:0; overflow:hidden; background:#101713; }
 .game-canvas { position:absolute; inset:0; }
 .game-canvas canvas { display:block; width:100%!important; height:100%!important; }
+.field-controls { position:absolute; z-index:4; right:20px; bottom:18px; display:flex; gap:8px; }
+.field-btn { display:flex; align-items:center; gap:6px; padding:8px 12px; border:1px solid rgba(255,255,255,.18); color:#c1c7be; background:rgba(5,10,8,.78); cursor:pointer; text-transform:uppercase; font:700 calc(.66rem * var(--ui-scale)) var(--font-geist-mono),monospace; transition:border-color .18s,background .18s,color .18s; }
+.field-btn:hover { border-color:var(--amber); color:var(--amber-soft); background:rgba(255,173,50,.14); }
 .field-exit { position:absolute; z-index:4; right:22px; bottom:20px; display:flex; align-items:center; gap:5px; padding:8px 10px; border:1px solid rgba(255,255,255,.18); color:#c1c7be; background:rgba(5,10,8,.72); cursor:pointer; text-transform:uppercase; font:700 calc(.66rem * var(--ui-scale)) var(--font-geist-mono),monospace; }
 .control-legend { position:absolute; z-index:3; left:50%; bottom:18px; transform:translateX(-50%); display:flex; gap:12px; padding:7px 10px; color:#b3bbb1; background:rgba(5,10,8,.76); font:600 calc(.65rem * var(--ui-scale)) var(--font-geist-mono),monospace; white-space:nowrap; pointer-events:none; }
+
+.pause-overlay { position:fixed; inset:0; z-index:20; display:grid; place-items:center; padding:20px; background:rgba(4,8,7,.84); backdrop-filter:blur(12px); }
+.pause-card { width:min(520px,100%); max-height:calc(100vh - 40px); overflow-y:auto; padding:30px; border:1px solid rgba(255,173,50,.45); background:rgba(8,14,12,.97); box-shadow:0 30px 90px rgba(0,0,0,.7); clip-path:polygon(0 0,calc(100% - 20px) 0,100% 20px,100% 100%,0 100%); }
+.pause-card h2 { margin:6px 0 10px; font-size:2.2rem; letter-spacing:-.04em; text-transform:uppercase; }
+.pause-actions { display:grid; gap:10px; margin:22px 0 8px; }
+.danger-action { border-color:rgba(255,87,76,.4)!important; color:#ff7b72!important; }
+.danger-action:hover { background:rgba(255,87,76,.15)!important; border-color:#ff574c!important; }
+.pause-settings-container { margin-top:10px; }
+
+.checkpoint-banner { display:flex; justify-content:space-between; align-items:center; gap:14px; margin:16px 0 20px; padding:12px 16px; border:1px solid rgba(85,229,208,.35); background:rgba(85,229,208,.05); }
+.checkpoint-banner p { margin:3px 0 0; color:#dde4da; font-size:.82rem; }
+.small-action { min-height:36px; padding:0 12px; font-size:.7rem; }
+
+.auth-box { margin-top:14px; padding:14px; border:1px solid var(--line); background:rgba(255,255,255,.025); }
+.auth-box h4 { margin:0 0 6px; font-size:.78rem; letter-spacing:.08em; text-transform:uppercase; color:#f0eadb; }
+.auth-box p { margin:0 0 10px; font-size:.72rem; color:var(--muted); }
+.auth-form { display:flex; gap:8px; }
+.auth-input { flex:1; min-height:36px; padding:0 12px; border:1px solid var(--line); background:#111915; color:var(--amber-soft); font:700 .76rem var(--font-geist-mono),monospace; letter-spacing:.08em; text-transform:uppercase; }
+.auth-input:focus { outline:none; border-color:var(--amber); }
+.auth-submit { min-height:36px; padding:0 14px; border:1px solid var(--amber); background:rgba(255,173,50,.12); color:var(--amber); font:700 .72rem var(--font-geist-mono),monospace; cursor:pointer; text-transform:uppercase; }
+.auth-submit:hover { background:var(--amber); color:#070b0a; }
+.auth-feedback { margin-top:8px; font:700 .7rem var(--font-geist-mono),monospace; color:var(--toxic); }
+.auth-feedback.error { color:#ff7b72; }
+
+.danger-section { margin-top:16px; padding:15px; border:1px solid rgba(255,87,76,.28); background:rgba(255,87,76,.04); }
+.danger-section h4 { margin:0 0 5px; font-size:.78rem; letter-spacing:.08em; text-transform:uppercase; color:#ff8378; }
+.danger-section p { margin:0 0 12px; font-size:.72rem; color:#b5b0a8; line-height:1.45; }
+.danger-button { min-height:36px; padding:0 14px; border:1px solid #ff574c; background:rgba(255,87,76,.15); color:#ff7b72; font:700 .7rem var(--font-geist-mono),monospace; text-transform:uppercase; cursor:pointer; }
+.danger-button:hover { background:#ff574c; color:#070b0a; }
 
 @media(max-width:900px){.armory-layout{grid-template-columns:1fr}.game-panel{max-height:calc(100vh - 125px);margin-top:20px}.control-legend{display:none}}
 @media(max-width:620px){.game-panel{padding:24px 19px}.choice-row,.results-grid,.upgrade-grid{grid-template-columns:1fr}.weapon-row{grid-template-columns:1fr 60px 74px}.mastery-button{grid-column:1/-1}.settings-list>.setting-row{grid-template-columns:1fr 110px 44px}.command-footer{display:none}}

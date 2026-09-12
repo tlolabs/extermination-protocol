@@ -1,6 +1,9 @@
 import * as Phaser from 'phaser';
 import type { GameCanvasProps, MissionOutcome } from '@/components/game-canvas';
-import { ENEMIES, MISSIONS, WEAPONS, recordCheckpoint, selectAutoTarget, selectNestSites, type EnemyId, type InventoryState, type MissionDefinition, type SpecialistId, type WeaponId } from './game-model';
+import {
+  ENEMIES, MISSIONS, WEAPONS, recordCheckpoint, selectAutoTarget, selectNestSites,
+  type EnemyId, type InventoryState, type MissionDefinition, type SaveGameV1, type SpecialistId, type WeaponId,
+} from './game-model';
 
 interface PlayerRuntime {
   id: 0 | 1;
@@ -36,6 +39,7 @@ interface EnemyRuntime {
 interface NestRuntime {
   uid: string;
   body: Phaser.GameObjects.Container;
+  bar: Phaser.GameObjects.Graphics;
   hp: number;
   maxHp: number;
   dead: boolean;
@@ -92,6 +96,8 @@ function makeUnit(scene: Phaser.Scene, x: number, y: number, color: number, radi
 
 class MissionScene extends Phaser.Scene {
   private props: GameCanvasProps;
+  private currentSave: SaveGameV1;
+  private victoryImmunity = false;
   private players: PlayerRuntime[] = [];
   private enemies: EnemyRuntime[] = [];
   private nests: NestRuntime[] = [];
@@ -122,6 +128,7 @@ class MissionScene extends Phaser.Scene {
   constructor(props: GameCanvasProps) {
     super('mission');
     this.props = props;
+    this.currentSave = structuredClone(props.save);
     this.mission = MISSIONS[props.missionId];
     this.missionSeed = props.save.missionSeeds[props.missionId] ?? props.save.seed;
     let state = this.missionSeed || 12345;
@@ -148,7 +155,12 @@ class MissionScene extends Phaser.Scene {
         ? 'COMMAND: Reach each convoy position and hold the perimeter.'
         : 'COMMAND: Clear each reactor control and hold INTERACT to shut it down.';
     this.radio(opening, 5200);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => { void this.audio?.close(); });
+    const cleanup = () => {
+      void this.audio?.close();
+      this.audio = null;
+    };
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, cleanup);
+    this.events.once(Phaser.Scenes.Events.DESTROY, cleanup);
   }
 
   private drawWorld() {
@@ -215,9 +227,37 @@ class MissionScene extends Phaser.Scene {
       const core = this.mission.objectiveKind === 'rescues' ? this.add.rectangle(0, -22, 48, 13, 0xffb347) : this.add.circle(0, -8, 15, accent).setStrokeStyle(5, 0x174a40);
       const body = this.add.container(x, y, [glow, base, core]).setDepth(y);
       this.tweens.add({ targets: core, scale: 1.25, alpha: 0.65, duration: 760, yoyo: true, repeat: -1 });
-      this.nests.push({ uid: `nest-${index}`, body, hp: 320, maxHp: 320, dead: false, progress: 0, engaged: false });
+      const bar = this.add.graphics().setDepth(y + 25);
+      const nest: NestRuntime = { uid: `nest-${index}`, body, bar, hp: 320, maxHp: 320, dead: false, progress: 0, engaged: false };
+      this.drawNestBar(nest);
+      this.nests.push(nest);
     });
     if (checkpointCount >= this.mission.objectiveCount) this.spawnBoss();
+  }
+
+  private drawNestBar(nest: NestRuntime) {
+    if (nest.dead) { nest.bar.clear(); return; }
+    const x = nest.body.x - 36;
+    const y = nest.body.y - 48;
+    nest.bar.clear();
+    if (this.mission.objectiveKind === 'nests') {
+      const pct = Phaser.Math.Clamp(nest.hp / nest.maxHp, 0, 1);
+      nest.bar.fillStyle(0x07100d, 0.85).fillRect(x, y, 72, 7);
+      nest.bar.fillStyle(pct > 0.35 ? 0x55e5d0 : 0xff735c, 0.95).fillRect(x + 1, y + 1, 70 * pct, 5);
+      nest.bar.lineStyle(1, 0x174a40, 0.9).strokeRect(x, y, 72, 7);
+    } else {
+      const pct = Phaser.Math.Clamp(nest.progress / 100, 0, 1);
+      nest.bar.fillStyle(0x07100d, 0.85).fillRect(x, y, 72, 7);
+      nest.bar.fillStyle(pct >= 1 ? 0x55e5d0 : 0xffb347, 0.95).fillRect(x + 1, y + 1, 70 * pct, 5);
+      nest.bar.lineStyle(1, 0x8d7145, 0.9).strokeRect(x, y, 72, 7);
+    }
+  }
+
+  public togglePause(force?: boolean) {
+    if (this.ended) return;
+    this.pausedGame = force ?? !this.pausedGame;
+    this.props.onPauseToggle?.(this.pausedGame);
+    this.radio(this.pausedGame ? 'PAUSED — Press ESC to return to the field' : 'COMMAND: Operation resumed.', 1800);
   }
 
   private createInputs() {
@@ -229,9 +269,7 @@ class MissionScene extends Phaser.Scene {
       slot21: 'NUMPAD_FOUR', slot22: 'NUMPAD_FIVE', slot23: 'NUMPAD_SIX', slot24: 'NUMPAD_SEVEN', pause: 'ESC',
     }) as Record<string, Phaser.Input.Keyboard.Key>;
     keyboard.on('keydown-ESC', () => {
-      if (this.ended) return;
-      this.pausedGame = !this.pausedGame;
-      this.radio(this.pausedGame ? 'PAUSED — Press ESC to return to the field' : 'COMMAND: Operation resumed.', 1800);
+      this.togglePause();
     });
   }
 
@@ -312,7 +350,7 @@ class MissionScene extends Phaser.Scene {
     this.updateBoss(time, seconds);
     this.updateHazards(time);
     this.updatePickups();
-    this.updateCamera();
+    this.updateCamera(time, seconds);
     this.updateHud(time);
     this.updateAdaptiveAudio(time);
     if (!this.boss && this.destroyedNests < this.mission.objectiveCount && time - this.lastSpawnAt > 5200 && this.enemies.filter((e) => !e.dead).length < 52) {
@@ -339,6 +377,7 @@ class MissionScene extends Phaser.Scene {
       }
       objective.progress = Phaser.Math.Clamp(objective.progress + (active ? seconds * 24 : -seconds * 5), 0, 100);
       objective.body.setScale(1 + objective.progress / 850);
+      this.drawNestBar(objective);
       if (objective.progress >= 100) this.completeObjective(objective);
     });
   }
@@ -357,14 +396,18 @@ class MissionScene extends Phaser.Scene {
       const teammate = this.players[1 - index];
       if (teammate?.downed && Phaser.Math.Distance.Between(player.body.x, player.body.y, teammate.body.x, teammate.body.y) < 64) {
         const wantsRevive = controlled ? this.interactPressed(player) : true;
-        if (wantsRevive && time - teammate.downedAt > Math.max(900, 1800 - this.props.save.upgrades.revive * 300)) this.revive(player, teammate);
+        if (wantsRevive && time - teammate.downedAt > Math.max(900, 1800 - (this.props.save.upgrades.revive ?? 0) * 300)) this.revive(player, teammate);
       }
     });
   }
 
   private movement(player: PlayerRuntime) {
     const gamepad = this.input.gamepad?.gamepads[player.id];
-    if (gamepad?.connected) return { x: gamepad.leftStick.x, y: gamepad.leftStick.y };
+    if (gamepad?.connected) {
+      const deadzone = 0.15;
+      const mag = Math.hypot(gamepad.leftStick.x, gamepad.leftStick.y);
+      if (mag > deadzone) return { x: gamepad.leftStick.x, y: gamepad.leftStick.y };
+    }
     if (player.id === 0) return { x: Number(this.keys.d.isDown) - Number(this.keys.a.isDown), y: Number(this.keys.s.isDown) - Number(this.keys.w.isDown) };
     return { x: Number(this.keys.right.isDown) - Number(this.keys.left.isDown), y: Number(this.keys.down.isDown) - Number(this.keys.up.isDown) };
   }
@@ -372,10 +415,13 @@ class MissionScene extends Phaser.Scene {
   private controlPlayer(player: PlayerRuntime, time: number, seconds: number) {
     const move = new Phaser.Math.Vector2(this.movement(player));
     if (move.lengthSq() > 1) move.normalize();
-    const speedTier = this.props.save.upgrades.speed;
+    const speedTier = this.props.save.upgrades.speed ?? 0;
     const speed = (player.specialist === 'scout' ? 205 : 177) * (1 + speedTier * 0.05);
     player.body.x = Phaser.Math.Clamp(player.body.x + move.x * speed * seconds, 45, WORLD_W - 45);
     player.body.y = Phaser.Math.Clamp(player.body.y + move.y * speed * seconds, 75, WORLD_H - 45);
+    if (move.x !== 0) {
+      player.body.setScale(move.x < 0 ? -1 : 1, 1);
+    }
     this.readSlots(player);
     if (this.firePressed(player)) this.fire(player, time);
     if (this.abilityPressed(player) && time >= player.abilityReadyAt) this.useAbility(player, time);
@@ -384,24 +430,65 @@ class MissionScene extends Phaser.Scene {
   private controlCompanion(player: PlayerRuntime, time: number, seconds: number) {
     const leader = this.players[0];
     const nearest = this.nearestHostile(player, 520);
+    const isLeaderDown = Boolean(leader?.downed);
     const followDistance = Phaser.Math.Distance.Between(player.body.x, player.body.y, leader.body.x, leader.body.y);
-    const destination = followDistance > 185 ? leader.body : nearest?.body;
+
+    let destination: { x: number; y: number } | undefined;
+    let stopDistance = 110;
+
+    if (isLeaderDown) {
+      destination = leader.body;
+      stopDistance = 38;
+    } else if (followDistance > 185) {
+      destination = leader.body;
+      stopDistance = 110;
+    } else if (nearest) {
+      destination = nearest.body;
+      stopDistance = 220;
+    }
+
     if (destination) {
       const distance = Phaser.Math.Distance.Between(player.body.x, player.body.y, destination.x, destination.y);
-      if (distance > (destination === leader.body ? 110 : 220)) {
+      if (distance > stopDistance) {
         const angle = Phaser.Math.Angle.Between(player.body.x, player.body.y, destination.x, destination.y);
         const speed = player.specialist === 'scout' ? 195 : 170;
         player.body.x += Math.cos(angle) * speed * seconds;
         player.body.y += Math.sin(angle) * speed * seconds;
+        if (Math.cos(angle) !== 0) {
+          player.body.setScale(Math.cos(angle) < 0 ? -1 : 1, 1);
+        }
       }
     }
-    if (nearest) this.fire(player, time);
-    if (time >= player.abilityReadyAt && (this.enemies.filter((enemy) => !enemy.dead && Phaser.Math.Distance.Between(player.body.x, player.body.y, enemy.body.x, enemy.body.y) < 240).length >= 4 || this.boss)) this.useAbility(player, time);
+
+    player.body.x = Phaser.Math.Clamp(player.body.x, 45, WORLD_W - 45);
+    player.body.y = Phaser.Math.Clamp(player.body.y, 75, WORLD_H - 45);
+
+    // Companion automatic weapon management:
+    const currentWeapon = player.inventory.loadout[player.currentSlot] ?? 'pistol';
+    if (currentWeapon !== 'pistol' && player.inventory.ammo[currentWeapon] <= 0) {
+      let foundSlot = -1;
+      for (let i = 0; i < player.inventory.loadout.length; i++) {
+        const candidate = player.inventory.loadout[i];
+        if (candidate === 'pistol' || (player.inventory.ammo[candidate] ?? 0) > 0) {
+          foundSlot = i;
+          break;
+        }
+      }
+      if (foundSlot !== -1) {
+        player.currentSlot = foundSlot;
+      }
+    }
+
+    if (nearest && !isLeaderDown) this.fire(player, time);
+    if (time >= player.abilityReadyAt && (this.enemies.filter((enemy) => !enemy.dead && Phaser.Math.Distance.Between(player.body.x, player.body.y, enemy.body.x, enemy.body.y) < 240).length >= 4 || this.boss)) {
+      this.useAbility(player, time);
+    }
   }
 
   private firePressed(player: PlayerRuntime) {
     const pad = this.input.gamepad?.gamepads[player.id];
-    return Boolean(pad?.buttons[0].pressed || (player.id === 0 ? this.keys.fire1.isDown : this.keys.fire2.isDown));
+    const mouseFire = player.id === 0 && Boolean(this.input.activePointer?.isDown);
+    return Boolean(pad?.buttons[0].pressed || (player.id === 0 ? this.keys.fire1.isDown : this.keys.fire2.isDown) || mouseFire);
   }
 
   private abilityPressed(player: PlayerRuntime) {
@@ -440,18 +527,44 @@ class MissionScene extends Phaser.Scene {
     const target = this.hostileCandidates(player, base.range);
     if (!target) return;
     player.fireReadyAt = time + base.fireDelay;
-    player.shots++;
-    if (weaponId !== 'pistol') player.inventory.ammo[weaponId]--;
-    const mastery = this.props.save.upgrades.weapons[weaponId];
-    const damage = base.damage * (1 + mastery * 0.1);
     const shots = base.pellets ?? 1;
+    player.shots += shots;
+    if (weaponId !== 'pistol') player.inventory.ammo[weaponId]--;
+    const mastery = this.props.save.upgrades.weapons[weaponId] ?? 0;
+    const damage = base.damage * (1 + mastery * 0.1);
+    const maxPierce = base.pierce ?? 1;
+
+    if (target.body.x !== player.body.x) {
+      player.body.setScale(target.body.x < player.body.x ? -1 : 1, 1);
+    }
+
     for (let i = 0; i < shots; i++) {
       const spread = (this.random() - 0.5) * (base.spread ?? 0);
       const angle = Phaser.Math.Angle.Between(player.body.x, player.body.y, target.body.x, target.body.y) + spread;
       const endX = target.body.x + Math.cos(angle) * 6;
       const endY = target.body.y + Math.sin(angle) * 6;
       this.tracer(player.body.x, player.body.y - 8, endX, endY, base.color, base.energy ? 5 : base.flame ? 7 : 2);
-      if (Math.abs(spread) < 0.12 || shots === 1) { this.damageHostile(target.runtime, damage, player, base); player.hits++; }
+      if (Math.abs(spread) < 0.12 || shots === 1) {
+        this.damageHostile(target.runtime, damage, player, base);
+        player.hits++;
+
+        if (maxPierce > 1) {
+          let pierced = 1;
+          const shotRay = new Phaser.Geom.Line(player.body.x, player.body.y, endX, endY);
+          for (let eIdx = 0; eIdx < this.enemies.length && pierced < maxPierce; eIdx++) {
+            const enemy = this.enemies[eIdx];
+            if (enemy.dead || enemy.uid === target.id) continue;
+            const pt = Phaser.Geom.Line.GetNearestPoint(shotRay, new Phaser.Geom.Point(enemy.body.x, enemy.body.y));
+            if (Phaser.Math.Distance.Between(pt.x, pt.y, enemy.body.x, enemy.body.y) <= 24) {
+              const enemyDist = Phaser.Math.Distance.Between(player.body.x, player.body.y, enemy.body.x, enemy.body.y);
+              if (enemyDist <= base.range) {
+                this.damageHostile(enemy, damage * 0.85, player, base);
+                pierced++;
+              }
+            }
+          }
+        }
+      }
     }
     if (base.explosive) this.explosion(target.body.x, target.body.y, 105, 90, player);
     const tone = base.energy ? 720 : base.flame ? 150 : base.explosive ? 72 : base.id === 'sniper' ? 95 : 190;
@@ -469,6 +582,9 @@ class MissionScene extends Phaser.Scene {
     runtime.hp -= damage;
     runtime.body.setScale(1.08);
     this.time.delayedCall(55, () => { if (runtime.body.active) runtime.body.setScale(1); });
+    if ('bar' in runtime && (runtime as NestRuntime).bar) {
+      this.drawNestBar(runtime as NestRuntime);
+    }
     if (runtime.hp > 0) return;
     if (runtime.uid.startsWith('z-')) this.killEnemy(runtime as EnemyRuntime, player);
     else if (runtime.uid.startsWith('nest-')) this.destroyNest(runtime as NestRuntime);
@@ -484,7 +600,7 @@ class MissionScene extends Phaser.Scene {
     if (def.explosive) this.explosion(enemy.body.x, enemy.body.y, 85, 36, player, true);
     if (this.props.save.settings.blood) {
       const splat = this.add.ellipse(enemy.body.x, enemy.body.y + 11, 35, 14, 0x5b2822, 0.5).setDepth(enemy.body.y - 2);
-      this.tweens.add({ targets: splat, alpha: 0.12, duration: 7000 });
+      this.tweens.add({ targets: splat, alpha: 0.12, duration: 7000, onComplete: () => splat.destroy() });
     }
     this.tweens.add({ targets: enemy.body, alpha: 0, scale: 0.45, angle: 18, duration: 220, onComplete: () => enemy.body.destroy() });
     if (this.random() < 0.13) this.dropLoot(enemy.body.x, enemy.body.y);
@@ -528,7 +644,9 @@ class MissionScene extends Phaser.Scene {
     this.tweens.add({ targets: ring, scale: radius / 12, alpha: 0, duration: 260, onComplete: () => ring.destroy() });
     this.playTone(58, 0.18, 0.075, 'sawtooth');
     this.enemies.filter((enemy) => !enemy.dead && Phaser.Math.Distance.Between(x, y, enemy.body.x, enemy.body.y) < radius).forEach((enemy) => this.damageHostile(enemy, damage, player, WEAPONS.rocket));
-    if (!zombiesOnly) this.nests.filter((nest) => !nest.dead && Phaser.Math.Distance.Between(x, y, nest.body.x, nest.body.y) < radius).forEach((nest) => this.damageHostile(nest, damage, player, WEAPONS.rocket));
+    if (!zombiesOnly && this.mission.objectiveKind === 'nests') {
+      this.nests.filter((nest) => !nest.dead && Phaser.Math.Distance.Between(x, y, nest.body.x, nest.body.y) < radius).forEach((nest) => this.damageHostile(nest, damage, player, WEAPONS.rocket));
+    }
   }
 
   private destroyNest(nest: NestRuntime) {
@@ -538,6 +656,7 @@ class MissionScene extends Phaser.Scene {
   private completeObjective(nest: NestRuntime) {
     if (nest.dead) return;
     nest.dead = true;
+    nest.bar.destroy();
     this.destroyedNests++;
     if (!nest.engaged) this.spawnWave(nest);
     const blast = this.add.circle(nest.body.x, nest.body.y, 25, this.mission.boss.accent, 0.85).setDepth(9100);
@@ -547,11 +666,23 @@ class MissionScene extends Phaser.Scene {
     this.radio(`COMMAND: ${noun} ${this.destroyedNests}/${this.mission.objectiveCount}. Checkpoint secured.`, 3300);
     this.playTone(420, 0.24, 0.06, 'sawtooth');
     const inventories = this.players.map((player) => cloneInventory(player.inventory)) as [InventoryState, InventoryState];
-    this.props.onCheckpoint(recordCheckpoint(this.props.save, { missionId: this.props.missionId, seed: this.missionSeed, completedObjectives: this.destroyedNests, destroyedNests: this.mission.objectiveKind === 'nests' ? this.destroyedNests : undefined, teamPoints: this.score, health: [this.players[0].hp, this.players[1].hp], inventories }));
+    this.currentSave = recordCheckpoint(this.currentSave, {
+      missionId: this.props.missionId,
+      seed: this.missionSeed,
+      completedObjectives: this.destroyedNests,
+      destroyedNests: this.mission.objectiveKind === 'nests' ? this.destroyedNests : undefined,
+      teamPoints: this.score,
+      health: [this.players[0].hp, this.players[1].hp],
+      inventories,
+    });
+    this.props.onCheckpoint(this.currentSave);
     if (this.destroyedNests >= this.mission.objectiveCount) this.time.delayedCall(1800, () => this.spawnBoss());
   }
 
   private updateEnemies(time: number, seconds: number) {
+    if (this.enemies.length > 40) {
+      this.enemies = this.enemies.filter((e) => !e.dead);
+    }
     this.enemies.forEach((enemy) => {
       if (enemy.dead) return;
       const def = ENEMIES[enemy.type];
@@ -559,6 +690,9 @@ class MissionScene extends Phaser.Scene {
       if (!targets.length) return;
       const target = targets.sort((a, b) => Phaser.Math.Distance.Between(enemy.body.x, enemy.body.y, a.body.x, a.body.y) - Phaser.Math.Distance.Between(enemy.body.x, enemy.body.y, b.body.x, b.body.y))[0];
       const distance = Phaser.Math.Distance.Between(enemy.body.x, enemy.body.y, target.body.x, target.body.y);
+      if (target.body.x !== enemy.body.x) {
+        enemy.body.setScale(target.body.x < enemy.body.x ? -1 : 1, 1);
+      }
       if (def.ranged && distance < 330 && time > enemy.rangedReadyAt) {
         enemy.rangedReadyAt = time + 2200;
         this.tracer(enemy.body.x, enemy.body.y, target.body.x, target.body.y, 0x5cf0c5, 4);
@@ -601,12 +735,17 @@ class MissionScene extends Phaser.Scene {
   }
 
   private minigunSweep(boss: BossRuntime, target: PlayerRuntime) {
-    const line = this.add.graphics().setDepth(9500).lineStyle(8, 0xffb347, 0.3).lineBetween(boss.body.x, boss.body.y - 10, target.body.x, target.body.y);
+    const originX = boss.body.x;
+    const originY = boss.body.y - 10;
+    const targetX = target.body.x;
+    const targetY = target.body.y;
+    const line = this.add.graphics().setDepth(9500).lineStyle(8, 0xffb347, 0.3).lineBetween(originX, originY, targetX, targetY);
     this.radio(`${this.mission.boss.name.toUpperCase()}: MINIGUN SPIN-UP — BREAK THE FIRING LINE`, 1500);
     this.time.delayedCall(780, () => {
-      line.clear().lineStyle(5, 0xffe0a6, 0.95).lineBetween(boss.body.x, boss.body.y - 10, target.body.x, target.body.y);
+      if (boss.dead || this.ended) { line.destroy(); return; }
+      line.clear().lineStyle(5, 0xffe0a6, 0.95).lineBetween(originX, originY, targetX, targetY);
+      const firingLine = new Phaser.Geom.Line(originX, originY, targetX, targetY);
       this.players.filter((player) => !player.downed).forEach((player) => {
-        const firingLine = new Phaser.Geom.Line(boss.body.x, boss.body.y, target.body.x, target.body.y);
         const nearest = Phaser.Geom.Line.GetNearestPoint(firingLine, new Phaser.Geom.Point(player.body.x, player.body.y));
         const distance = Phaser.Math.Distance.Between(nearest.x, nearest.y, player.body.x, player.body.y);
         if (distance < 52) this.damagePlayer(player, 30 * difficultyScale[this.props.difficulty]);
@@ -672,20 +811,30 @@ class MissionScene extends Phaser.Scene {
     const turret = makeUnit(this, player.body.x + 34, player.body.y + 18, 0x5d6b5e, 12, 0xffb347).setScale(0.8);
     const tier = this.props.save.upgrades.turret;
     const expires = time + 6500 + tier * 900;
+    const turretInventory: InventoryState = {
+      unlocked: ['rifle'],
+      loadout: ['rifle'],
+      ammo: { pistol: Infinity, rifle: Infinity, shotgun: 0, sniper: 0, flamethrower: 0, rocket: 0, disintegrator: 0, minigun: 0 },
+    };
     const timer = this.time.addEvent({ delay: Math.max(200, 440 - tier * 55), loop: true, callback: () => {
       if (this.time.now >= expires) { timer.remove(); turret.destroy(); return; }
-      const fake = { ...player, body: turret, fireReadyAt: 0 } as PlayerRuntime;
+      const fake = { ...player, body: turret, fireReadyAt: 0, inventory: turretInventory, currentSlot: 0 } as PlayerRuntime;
       this.fire(fake, this.time.now);
     } });
     this.radio('HEAVY: TURRET DEPLOYED', 1300);
   }
 
   private damagePlayer(player: PlayerRuntime, rawDamage: number) {
-    if (player.downed) return;
+    if (player.downed || this.victoryImmunity) return;
     const armor = this.props.save.upgrades.armor * 0.05;
     player.hp -= rawDamage * (1 - armor);
     player.body.setAlpha(0.56);
-    this.time.delayedCall(80, () => { if (!player.downed) player.body.setAlpha(1); });
+    this.time.delayedCall(80, () => {
+      if (!player.downed) {
+        const isCamouflaged = player.specialist === 'scout' && this.time.now < player.camouflagedUntil;
+        player.body.setAlpha(isCamouflaged ? 0.36 : 1);
+      }
+    });
     if (player.hp <= 0) {
       player.hp = 0;
       player.downed = true;
@@ -705,6 +854,9 @@ class MissionScene extends Phaser.Scene {
   private killBoss(boss: BossRuntime, player: PlayerRuntime) {
     if (boss.dead) return;
     boss.dead = true;
+    this.victoryImmunity = true;
+    this.hazards.forEach((hazard) => hazard.body.destroy());
+    this.hazards = [];
     player.kills++;
     this.score++;
     for (let i = 0; i < 8; i++) this.time.delayedCall(i * 100, () => this.explosion(boss.body.x + (this.random() - 0.5) * 100, boss.body.y + (this.random() - 0.5) * 80, 75, 0, player, true));
@@ -715,7 +867,7 @@ class MissionScene extends Phaser.Scene {
     this.time.delayedCall(1800, () => this.finish(true));
   }
 
-  private updateCamera() {
+  private updateCamera(_time: number, seconds = 0.016) {
     const living = this.players.filter((player) => !player.downed);
     const relevant = living.length ? living : this.players;
     const middleX = relevant.reduce((sum, player) => sum + player.body.x, 0) / relevant.length;
@@ -727,8 +879,9 @@ class MissionScene extends Phaser.Scene {
     if (separation > 690 && relevant.length > 1) {
       const leader = relevant[0], follower = relevant[1];
       const angle = Phaser.Math.Angle.Between(follower.body.x, follower.body.y, leader.body.x, leader.body.y);
-      follower.body.x += Math.cos(angle) * 2.8;
-      follower.body.y += Math.sin(angle) * 2.8;
+      const tetherSpeed = 175 * seconds;
+      follower.body.x += Math.cos(angle) * tetherSpeed;
+      follower.body.y += Math.sin(angle) * tetherSpeed;
     }
   }
 
@@ -767,15 +920,22 @@ class MissionScene extends Phaser.Scene {
     if (channelVolume <= 0 || typeof window === 'undefined') return;
     try {
       this.audio ??= new AudioContext();
+      if (this.audio.state === 'suspended') void this.audio.resume();
       const oscillator = this.audio.createOscillator();
       const gain = this.audio.createGain();
       oscillator.type = type;
       oscillator.frequency.setValueAtTime(frequency, this.audio.currentTime);
       oscillator.frequency.exponentialRampToValueAtTime(Math.max(32, frequency * 0.72), this.audio.currentTime + duration);
-      const volume = intensity * channelVolume;
+      const volume = Math.max(0.0001, intensity * channelVolume);
       gain.gain.setValueAtTime(volume, this.audio.currentTime);
       gain.gain.exponentialRampToValueAtTime(0.0001, this.audio.currentTime + duration);
       oscillator.connect(gain).connect(this.audio.destination);
+      oscillator.onended = () => {
+        try {
+          oscillator.disconnect();
+          gain.disconnect();
+        } catch { /* Audio node disconnect */ }
+      };
       oscillator.start();
       oscillator.stop(this.audio.currentTime + duration);
     } catch { /* Audio is optional when browser autoplay policy blocks it. */ }
@@ -796,7 +956,7 @@ class MissionScene extends Phaser.Scene {
       missionId: this.props.missionId,
       kills: [this.players[0].kills, this.players[1].kills],
       revives: [this.players[0].revives, this.players[1].revives],
-      accuracy: this.players.map((player) => player.shots ? Math.round((player.hits / player.shots) * 100) : 0) as [number, number],
+      accuracy: this.players.map((player) => player.shots ? Math.min(100, Math.round((player.hits / player.shots) * 100)) : 0) as [number, number],
       inventories: this.players.map((player) => cloneInventory(player.inventory)) as [InventoryState, InventoryState],
       won,
     };
@@ -804,7 +964,13 @@ class MissionScene extends Phaser.Scene {
   }
 }
 
-export function createMissionGame(host: HTMLElement, props: GameCanvasProps) {
+export interface MissionGameController {
+  destroy: () => void;
+  togglePause: (force?: boolean) => void;
+}
+
+export function createMissionGame(host: HTMLElement, props: GameCanvasProps): MissionGameController {
+  const scene = new MissionScene(props);
   const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent: host,
@@ -812,7 +978,10 @@ export function createMissionGame(host: HTMLElement, props: GameCanvasProps) {
     scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
     input: { gamepad: true },
     render: { antialias: true, pixelArt: false },
-    scene: [new MissionScene(props)],
+    scene: [scene],
   });
-  return () => game.destroy(true);
+  return {
+    destroy: () => game.destroy(true),
+    togglePause: (force?: boolean) => scene.togglePause(force),
+  };
 }

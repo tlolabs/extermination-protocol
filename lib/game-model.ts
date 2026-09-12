@@ -217,29 +217,100 @@ export function createDefaultSave(seed = Math.floor(Math.random() * 2_000_000_00
   };
 }
 
+function clampNum(value: unknown, fallback: number, min: number, max: number): number {
+  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, value));
+}
+
+function clampInt(value: unknown, fallback: number, min = 0): number {
+  if (typeof value !== 'number' || Number.isNaN(value) || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.floor(value));
+}
+
 export function migrateSave(value: unknown): SaveGameV1 {
   const fallback = createDefaultSave();
   if (!value || typeof value !== 'object') return fallback;
   const candidate = value as Partial<SaveGameV1>;
   if (candidate.version !== 1) return fallback;
+
+  const rawSettings = candidate.settings;
+  const settings: GameSettings = {
+    uiScale: clampNum(rawSettings?.uiScale, fallback.settings.uiScale, 0.75, 1.5),
+    aimAssist: clampNum(rawSettings?.aimAssist, fallback.settings.aimAssist, 0.5, 1.5),
+    soundVolume: clampNum(rawSettings?.soundVolume, fallback.settings.soundVolume, 0, 1),
+    musicVolume: clampNum(rawSettings?.musicVolume, fallback.settings.musicVolume, 0, 1),
+    screenShake: typeof rawSettings?.screenShake === 'boolean' ? rawSettings.screenShake : fallback.settings.screenShake,
+    flashes: typeof rawSettings?.flashes === 'boolean' ? rawSettings.flashes : fallback.settings.flashes,
+    blood: typeof rawSettings?.blood === 'boolean' ? rawSettings.blood : fallback.settings.blood,
+    colorSafe: typeof rawSettings?.colorSafe === 'boolean' ? rawSettings.colorSafe : fallback.settings.colorSafe,
+    subtitles: typeof rawSettings?.subtitles === 'boolean' ? rawSettings.subtitles : fallback.settings.subtitles,
+    bindings: { ...fallback.settings.bindings, ...rawSettings?.bindings },
+  };
+
+  const inventories = (candidate.inventories ?? fallback.inventories).map((inventory) => {
+    const unlocked = Array.isArray(inventory?.unlocked)
+      ? inventory.unlocked.filter((id): id is WeaponId => id in WEAPONS)
+      : ['pistol', 'rifle'];
+    if (!unlocked.includes('pistol')) unlocked.unshift('pistol');
+
+    let loadout = Array.isArray(inventory?.loadout)
+      ? inventory.loadout.filter((id): id is WeaponId => id in WEAPONS && unlocked.includes(id)).slice(0, 4)
+      : ['pistol', 'rifle'];
+    if (loadout.length === 0) loadout = ['pistol'];
+
+    const rawAmmo = inventory?.ammo ?? {};
+    const ammo = baseAmmo();
+    for (const weapon of Object.keys(ammo) as WeaponId[]) {
+      if (typeof rawAmmo[weapon] === 'number' && !Number.isNaN(rawAmmo[weapon])) {
+        ammo[weapon] = Math.max(0, Math.floor(rawAmmo[weapon]));
+      }
+    }
+    return { unlocked, loadout, ammo };
+  }) as [InventoryState, InventoryState];
+
+  let checkpoint: CheckpointState | null = null;
+  if (candidate.checkpoint && typeof candidate.checkpoint === 'object') {
+    const cp = candidate.checkpoint;
+    const missionId = cp.missionId && cp.missionId in MISSIONS ? cp.missionId : 'dead-harvest';
+    const completed = clampInt(cp.completedObjectives ?? cp.destroyedNests, 0);
+    const health: [number, number] = [
+      clampNum(cp.health?.[0], 100, 1, 300),
+      clampNum(cp.health?.[1], 100, 1, 300),
+    ];
+    const cpInventories = (cp.inventories ?? inventories).map((inv) => ({
+      unlocked: Array.isArray(inv?.unlocked) ? inv.unlocked.filter((id): id is WeaponId => id in WEAPONS) : ['pistol'],
+      loadout: Array.isArray(inv?.loadout) ? inv.loadout.filter((id): id is WeaponId => id in WEAPONS).slice(0, 4) : ['pistol'],
+      ammo: { ...baseAmmo(), ...inv?.ammo },
+    })) as [InventoryState, InventoryState];
+    checkpoint = {
+      missionId,
+      seed: typeof cp.seed === 'number' && Number.isFinite(cp.seed) ? cp.seed : (candidate.seed ?? fallback.seed),
+      completedObjectives: completed,
+      destroyedNests: missionId === 'dead-harvest' ? completed : undefined,
+      teamPoints: clampInt(cp.teamPoints, 0),
+      health,
+      inventories: cpInventories,
+    };
+  }
+
   return {
     ...fallback,
     ...candidate,
-    inventories: (candidate.inventories ?? fallback.inventories).map((inventory) => ({
-      ...inventory,
-      unlocked: inventory.unlocked.filter((id) => id in WEAPONS),
-      loadout: inventory.loadout.filter((id) => id in WEAPONS).slice(0, 4),
-      ammo: { ...baseAmmo(), ...inventory.ammo },
-    })) as [InventoryState, InventoryState],
-    completedMissions: candidate.completedMissions?.filter((id) => id in MISSIONS) ?? (candidate.clears ? ['dead-harvest'] : []),
+    points: clampInt(candidate.points, 0),
+    lifetimeKills: clampInt(candidate.lifetimeKills, 0),
+    bestMissionScore: clampInt(candidate.bestMissionScore, 0),
+    clears: clampInt(candidate.clears, 0),
+    cheatEnabled: Boolean(candidate.cheatEnabled),
+    inventories,
+    completedMissions: candidate.completedMissions?.filter((id): id is MissionId => id in MISSIONS) ?? (candidate.clears ? ['dead-harvest'] : []),
     missionSeeds: { ...fallback.missionSeeds, ...candidate.missionSeeds },
-    upgrades: { ...fallback.upgrades, ...candidate.upgrades, weapons: { ...fallback.upgrades.weapons, ...candidate.upgrades?.weapons } },
-    settings: { ...fallback.settings, ...candidate.settings, bindings: { ...fallback.settings.bindings, ...candidate.settings?.bindings } },
-    checkpoint: candidate.checkpoint ? {
-      ...candidate.checkpoint,
-      missionId: candidate.checkpoint.missionId ?? 'dead-harvest',
-      completedObjectives: candidate.checkpoint.completedObjectives ?? candidate.checkpoint.destroyedNests ?? 0,
-    } : null,
+    upgrades: {
+      ...fallback.upgrades,
+      ...candidate.upgrades,
+      weapons: { ...fallback.upgrades.weapons, ...candidate.upgrades?.weapons },
+    },
+    settings,
+    checkpoint,
   };
 }
 
@@ -265,22 +336,46 @@ export function selectNestSites(seed: number, count = 3, siteCount = 7): number[
 export interface TargetCandidate { id: string; distance: number; threat: number; lineOfSight: boolean; boss?: boolean; }
 
 export function selectAutoTarget(candidates: TargetCandidate[], range: number): TargetCandidate | null {
-  return candidates
-    .filter((target) => target.lineOfSight && target.distance <= range)
-    .sort((a, b) => Number(Boolean(b.boss)) - Number(Boolean(a.boss)) || b.threat - a.threat || a.distance - b.distance)[0] ?? null;
+  let best: TargetCandidate | null = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c.lineOfSight || c.distance > range) continue;
+    if (!best) {
+      best = c;
+      continue;
+    }
+    const bossDiff = Number(Boolean(c.boss)) - Number(Boolean(best.boss));
+    if (bossDiff > 0) {
+      best = c;
+      continue;
+    } else if (bossDiff < 0) {
+      continue;
+    }
+    const threatDiff = c.threat - best.threat;
+    if (threatDiff > 0) {
+      best = c;
+      continue;
+    } else if (threatDiff < 0) {
+      continue;
+    }
+    if (c.distance < best.distance) {
+      best = c;
+    }
+  }
+  return best;
 }
 
 export function upgradeCost(level: number): number | null { return UPGRADE_COSTS[level] ?? null; }
 
 export function purchaseUpgrade(save: SaveGameV1, track: keyof Omit<UpgradeState, 'weapons'>): SaveGameV1 {
-  const level = save.upgrades[track];
+  const level = save.upgrades[track] ?? 0;
   const cost = upgradeCost(level);
   if (cost === null || save.points < cost) return save;
   return { ...save, points: save.points - cost, upgrades: { ...save.upgrades, [track]: level + 1 } };
 }
 
 export function purchaseWeaponUpgrade(save: SaveGameV1, weapon: WeaponId): SaveGameV1 {
-  const level = save.upgrades.weapons[weapon];
+  const level = save.upgrades.weapons[weapon] ?? 0;
   const cost = upgradeCost(level);
   if (cost === null || save.points < cost) return save;
   return { ...save, points: save.points - cost, upgrades: { ...save.upgrades, weapons: { ...save.upgrades.weapons, [weapon]: level + 1 } } };
@@ -307,3 +402,31 @@ export function unlockMinigun(save: SaveGameV1): SaveGameV1 {
 export function recordCheckpoint(save: SaveGameV1, checkpoint: CheckpointState): SaveGameV1 {
   return { ...save, checkpoint: structuredClone(checkpoint) };
 }
+
+export function clearCheckpoint(save: SaveGameV1): SaveGameV1 {
+  return { ...save, checkpoint: null };
+}
+
+export function resetSave(keepBindings = true, currentSave?: SaveGameV1): SaveGameV1 {
+  const fresh = createDefaultSave();
+  if (keepBindings && currentSave?.settings?.bindings) {
+    return { ...fresh, settings: { ...fresh.settings, bindings: { ...currentSave.settings.bindings } } };
+  }
+  return fresh;
+}
+
+export function phaserKey(code: string): string {
+  const named: Record<string, string> = {
+    Space: 'SPACE', ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+    Enter: 'ENTER', ShiftLeft: 'SHIFT', ShiftRight: 'SHIFT', ControlLeft: 'CTRL', ControlRight: 'CTRL',
+    NumpadEnter: 'NUMPAD_ENTER', Numpad0: 'NUMPAD_ZERO', Numpad1: 'NUMPAD_ONE', Numpad2: 'NUMPAD_TWO',
+    Numpad3: 'NUMPAD_THREE', Numpad4: 'NUMPAD_FOUR', Numpad5: 'NUMPAD_FIVE', Numpad6: 'NUMPAD_SIX',
+    Numpad7: 'NUMPAD_SEVEN', Numpad8: 'NUMPAD_EIGHT', Numpad9: 'NUMPAD_NINE',
+    Digit0: 'ZERO', Digit1: 'ONE', Digit2: 'TWO', Digit3: 'THREE', Digit4: 'FOUR',
+    Digit5: 'FIVE', Digit6: 'SIX', Digit7: 'SEVEN', Digit8: 'EIGHT', Digit9: 'NINE',
+  };
+  if (named[code]) return named[code];
+  if (code.startsWith('Key')) return code.slice(3).toUpperCase();
+  return code.toUpperCase();
+}
+

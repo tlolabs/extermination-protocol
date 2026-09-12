@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { MISSION_ORDER, WEAPONS, createDefaultSave, isMissionUnlocked, migrateSave, missionSeed, purchaseUpgrade, recordCheckpoint, selectAutoTarget, selectNestSites, unlockDisintegrator, unlockMinigun, upgradeCost } from './game-model';
+import {
+  MISSION_ORDER, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked,
+  migrateSave, missionSeed, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, recordCheckpoint,
+  resetSave, selectAutoTarget, selectNestSites, unlockDisintegrator, unlockMinigun, upgradeCost,
+} from './game-model';
 
 describe('game model', () => {
   it('selects the same unique nest sites for the same seed', () => {
@@ -14,6 +18,20 @@ describe('game model', () => {
       { id: 'boss', distance: 180, threat: 1, lineOfSight: true, boss: true },
       { id: 'hidden', distance: 2, threat: 9, lineOfSight: false },
     ], 200)?.id).toBe('boss');
+
+    expect(selectAutoTarget([
+      { id: 'weak_close', distance: 30, threat: 1, lineOfSight: true },
+      { id: 'strong_far', distance: 120, threat: 5, lineOfSight: true },
+    ], 150)?.id).toBe('strong_far');
+
+    expect(selectAutoTarget([
+      { id: 'threat_far', distance: 80, threat: 3, lineOfSight: true },
+      { id: 'threat_near', distance: 40, threat: 3, lineOfSight: true },
+    ], 100)?.id).toBe('threat_near');
+
+    expect(selectAutoTarget([
+      { id: 'out_of_range', distance: 250, threat: 10, lineOfSight: true, boss: true },
+    ], 200)).toBeNull();
   });
 
   it('uses the intended upgrade price ladder and refuses unaffordable purchases', () => {
@@ -22,6 +40,7 @@ describe('game model', () => {
     expect(purchaseUpgrade(save, 'health')).toBe(save);
     const rich = { ...save, points: 25 };
     expect(purchaseUpgrade(rich, 'health').upgrades.health).toBe(1);
+    expect(purchaseWeaponUpgrade(rich, 'rifle').upgrades.weapons.rifle).toBe(1);
   });
 
   it('persists the cheat unlock and initial charge for both soldiers', () => {
@@ -67,4 +86,64 @@ describe('game model', () => {
     expect(migrated.checkpoint?.completedObjectives).toBe(2);
     expect(migrated.inventories[0].ammo.minigun).toBe(0);
   });
+
+  it('sanitizes corrupted, NaN, and negative values during save migration', () => {
+    const corrupt = {
+      version: 1,
+      points: -50,
+      lifetimeKills: NaN,
+      settings: {
+        soundVolume: NaN,
+        musicVolume: 999,
+        aimAssist: -2,
+        uiScale: 'huge',
+      },
+      inventories: [
+        { unlocked: ['nonexistent'], loadout: [], ammo: { pistol: NaN } },
+        { unlocked: [], loadout: ['minigun'], ammo: {} },
+      ],
+    };
+    const cleaned = migrateSave(corrupt);
+    expect(cleaned.points).toBe(0);
+    expect(cleaned.lifetimeKills).toBe(0);
+    expect(cleaned.settings.soundVolume).toBe(0.45); // default fallback
+    expect(cleaned.settings.musicVolume).toBe(1); // clamped to 1
+    expect(cleaned.settings.aimAssist).toBe(0.5); // clamped to min
+    expect(cleaned.settings.uiScale).toBe(1); // default fallback
+    expect(cleaned.inventories[0].unlocked).toContain('pistol');
+    expect(cleaned.inventories[0].loadout).toEqual(['pistol']);
+    expect(cleaned.inventories[0].ammo.pistol).toBe(999);
+  });
+
+  it('clears checkpoint and resets save cleanly while optionally preserving keybindings', () => {
+    const save = createDefaultSave(55);
+    const withCp = recordCheckpoint(save, {
+      seed: 55, missionId: 'dead-harvest', completedObjectives: 1, teamPoints: 10,
+      health: [100, 100], inventories: save.inventories,
+    });
+    expect(withCp.checkpoint).not.toBeNull();
+    const cleared = clearCheckpoint(withCp);
+    expect(cleared.checkpoint).toBeNull();
+
+    const customized = { ...save, settings: { ...save.settings, bindings: { ...save.settings.bindings, p1Fire: 'ENTER' } } };
+    const resetPreserved = resetSave(true, customized);
+    expect(resetPreserved.settings.bindings.p1Fire).toBe('ENTER');
+    expect(resetPreserved.points).toBe(0);
+
+    const resetFresh = resetSave(false, customized);
+    expect(resetFresh.settings.bindings.p1Fire).toBe('SPACE');
+  });
+
+  it('maps keyboard codes to Phaser-compatible key names including digit rows and special keys', () => {
+    expect(phaserKey('Space')).toBe('SPACE');
+    expect(phaserKey('KeyW')).toBe('W');
+    expect(phaserKey('Digit1')).toBe('ONE');
+    expect(phaserKey('Digit9')).toBe('NINE');
+    expect(phaserKey('Digit0')).toBe('ZERO');
+    expect(phaserKey('ArrowUp')).toBe('UP');
+    expect(phaserKey('ShiftLeft')).toBe('SHIFT');
+    expect(phaserKey('NumpadEnter')).toBe('NUMPAD_ENTER');
+    expect(phaserKey('Tab')).toBe('TAB');
+  });
 });
+
