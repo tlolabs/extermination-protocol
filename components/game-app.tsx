@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, Crosshair, Gamepad2, LockKeyhole, Pause, Radio, RotateCcw, Settings, Shield, ShoppingCart, Skull, Users } from 'lucide-react';
-import { GameCanvas, type MissionController, type MissionOutcome } from './game-canvas';
+import { GameCanvas, type MissionOutcome } from './game-canvas';
 import {
-  MISSION_ORDER, MISSIONS, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked, migrateSave, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, resetSave, unlockDisintegrator, unlockMinigun,
+  MISSION_ORDER, MISSIONS, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked, migrateSave, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, resetSave, toggleWeaponLoadout, unlockDisintegrator, unlockMinigun,
   upgradeCost, type Difficulty, type KeyBindings, type MissionId, type SaveGameV1, type SpecialistId, type WeaponId,
 } from '@/lib/game-model';
 
@@ -38,26 +38,39 @@ export default function GameApp() {
   const [missionKey, setMissionKey] = useState(0);
   const [paused, setPaused] = useState(false);
   const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
-  const missionControllerRef = useRef<MissionController | null>(null);
+  const pauseDialogRef = useRef<HTMLDialogElement>(null);
   const codeBuffer = useRef('');
   const preMission = useRef(save);
   const latestSave = useRef(save);
 
+  const resumeOperation = useCallback(() => {
+    pauseDialogRef.current?.close();
+    setPaused(false);
+  }, []);
+
+  const dismissPause = useCallback(() => {
+    if (pauseSettingsOpen) setPauseSettingsOpen(false);
+    else resumeOperation();
+  }, [pauseSettingsOpen, resumeOperation]);
+
   useEffect(() => {
-    if (screen !== 'mission' || !paused) return;
-    const handleEscape = (e: KeyboardEvent) => {
-      if (e.code === 'Escape') {
-        if (pauseSettingsOpen) {
-          setPauseSettingsOpen(false);
-        } else {
-          missionControllerRef.current?.togglePause(false);
-          setPaused(false);
-        }
-      }
+    if (!paused) return;
+    const dialog = pauseDialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [paused]);
+
+  useEffect(() => {
+    if (screen !== 'mission') return;
+    const handleEscape = (event: KeyboardEvent) => {
+      if (event.code !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      if (event.repeat) return;
+      if (paused) dismissPause();
+      else setPaused(true);
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [screen, paused, pauseSettingsOpen]);
+  }, [screen, paused, dismissPause]);
 
   useEffect(() => {
     queueMicrotask(() => {
@@ -96,6 +109,7 @@ export default function GameApp() {
   const mission = MISSIONS[missionId];
   const missionSeed = save.missionSeeds[missionId];
   const checkpointAvailable = Boolean(save.checkpoint?.missionId === missionId && save.checkpoint.seed === missionSeed && (save.checkpoint.completedObjectives ?? save.checkpoint.destroyedNests ?? 0) > 0);
+  const deploymentInventories = checkpointAvailable ? save.checkpoint?.inventories ?? save.inventories : save.inventories;
 
   const deploy = () => {
     if (!isMissionUnlocked(save, missionId)) return;
@@ -119,9 +133,10 @@ export default function GameApp() {
         return { ...inventory, ammo };
       }) as SaveGameV1['inventories'];
     }
-    const retainedCheckpoint = !result.won && activeSave.checkpoint
-      ? { ...activeSave.checkpoint, teamPoints: 0, inventories: structuredClone(inventories) }
-      : null;
+    const activeCheckpoint = activeSave.checkpoint;
+    const retainedCheckpoint = activeCheckpoint?.missionId === result.missionId
+      ? result.won ? null : { ...activeCheckpoint, teamPoints: 0, inventories: structuredClone(inventories) }
+      : activeCheckpoint;
     let next: SaveGameV1 = {
       ...activeSave,
       points: activeSave.points + result.score,
@@ -149,13 +164,7 @@ export default function GameApp() {
   };
 
   const toggleLoadout = (player: 0 | 1, weapon: WeaponId) => {
-    const inventory = save.inventories[player];
-    if (!inventory.unlocked.includes(weapon)) return;
-    let loadout = inventory.loadout.includes(weapon) ? inventory.loadout.filter((id) => id !== weapon) : [...inventory.loadout, weapon];
-    if (loadout.length > 4) loadout = [...loadout.slice(1), weapon];
-    if (loadout.length === 0) loadout = ['pistol'];
-    const inventories = save.inventories.map((item, index) => index === player ? { ...item, loadout } : item) as SaveGameV1['inventories'];
-    setSave({ ...save, inventories });
+    setSave(toggleWeaponLoadout(save, player, weapon));
   };
 
   if (!ready) return <main className="command-screen loading-screen"><div className="loading-mark"><Crosshair /> Establishing command link…</div></main>;
@@ -171,28 +180,21 @@ export default function GameApp() {
           players={players}
           soloRole={soloRole}
           difficulty={difficulty}
-          onCheckpoint={setSave}
+          paused={paused}
+          onCheckpoint={(checkpointSave) => setSave({ ...latestSave.current, checkpoint: checkpointSave.checkpoint })}
           onFinish={finishMission}
-          onPauseToggle={(isPaused) => setPaused(isPaused)}
-          onReady={(controller) => { missionControllerRef.current = controller; }}
         />
         <div className="field-controls">
           <button
             className="field-btn"
-            onClick={() => {
-              missionControllerRef.current?.togglePause(true);
-              setPaused(true);
-            }}
+            onClick={() => setPaused(true)}
             aria-label="Pause operation"
           >
             <Pause size={15} /> Pause
           </button>
           <button
             className="field-btn"
-            onClick={() => {
-              missionControllerRef.current?.togglePause(true);
-              setPaused(true);
-            }}
+            onClick={() => setPaused(true)}
             aria-label="Abort operation"
           >
             <ChevronLeft size={15} /> Abort
@@ -208,20 +210,25 @@ export default function GameApp() {
         </div>
 
         {paused && (
-          <dialog open className="pause-overlay" aria-label="Tactical Pause">
+          <dialog
+            ref={pauseDialogRef}
+            className="pause-overlay"
+            aria-labelledby="pause-heading"
+            onCancel={(event) => {
+              event.preventDefault();
+              dismissPause();
+            }}
+          >
             <div className="pause-card">
               <span className="eyebrow">TACTICAL PAUSE</span>
-              <h2>Operation Suspended</h2>
+              <h2 id="pause-heading">Operation Suspended</h2>
               <p className="panel-copy">Exclusion zone active. Status preserved at current checkpoint.</p>
               {!pauseSettingsOpen ? (
                 <div className="pause-actions">
                   <button
                     className="primary-action"
                     style={{ width: '100%' }}
-                    onClick={() => {
-                      missionControllerRef.current?.togglePause(false);
-                      setPaused(false);
-                    }}
+                    onClick={resumeOperation}
                   >
                     Resume Operation <span>→</span>
                   </button>
@@ -229,9 +236,9 @@ export default function GameApp() {
                     className="secondary-action"
                     style={{ width: '100%' }}
                     onClick={() => {
-                      missionControllerRef.current?.togglePause(false);
-                      setPaused(false);
-                      setMissionKey((k) => k + 1);
+                      if (save.checkpoint?.missionId === missionId) setSave(clearCheckpoint(save));
+                      pauseDialogRef.current?.close();
+                      deploy();
                     }}
                   >
                     <RotateCcw size={16} /> Restart Mission
@@ -247,7 +254,7 @@ export default function GameApp() {
                     className="secondary-action danger-action"
                     style={{ width: '100%' }}
                     onClick={() => {
-                      setPaused(false);
+                      resumeOperation();
                       setScreen('title');
                     }}
                   >
@@ -256,7 +263,7 @@ export default function GameApp() {
                 </div>
               ) : (
                 <div className="pause-settings-container">
-                  <SettingsPanel save={save} onChange={setSave} />
+                  <SettingsPanel save={save} onChange={setSave} inMission />
                   <button
                     className="secondary-action"
                     style={{ width: '100%', marginTop: '16px' }}
@@ -350,7 +357,7 @@ export default function GameApp() {
             {(['easy', 'normal', 'hard'] as Difficulty[]).map((value) => <button key={value} className={`difficulty-choice ${difficulty === value ? 'active' : ''}`} onClick={() => setDifficulty(value)}>{value}</button>)}
           </ChoiceRow>
           <div className="loadout-preview">
-            {save.inventories.map((inventory, index) => <div key={index}><span>P{index + 1} LOADOUT</span><b>{inventory.loadout.map((weapon) => WEAPONS[weapon].shortName).join(' · ')}</b></div>)}
+            {deploymentInventories.map((inventory, index) => <div key={index}><span>P{index + 1} LOADOUT</span><b>{inventory.loadout.map((weapon) => WEAPONS[weapon].shortName).join(' · ')}</b></div>)}
           </div>
           <button className="primary-action deploy-action" onClick={deploy}>Deploy squad <span>→</span></button>
         </Panel>
@@ -377,7 +384,10 @@ export default function GameApp() {
 
       {screen === 'settings' && (
         <Panel title="Tactical Settings" kicker="Accessibility & controls" onBack={() => setScreen('title')}>
-          <SettingsPanel save={save} onChange={setSave} />
+          <SettingsPanel save={save} onChange={(next) => {
+            setSave(next);
+            if (!isMissionUnlocked(next, missionId)) setMissionId(MISSION_ORDER[0]);
+          }} />
         </Panel>
       )}
 
@@ -411,7 +421,7 @@ function Choice({ active, onClick, icon, title, detail }: { active: boolean; onC
   return <button className={`choice-card ${active ? 'active' : ''}`} onClick={onClick}>{icon}<span><b>{title}</b><small>{detail}</small></span></button>;
 }
 
-function SettingsPanel({ save, onChange }: { save: SaveGameV1; onChange: (save: SaveGameV1) => void }) {
+function SettingsPanel({ save, onChange, inMission = false }: { save: SaveGameV1; onChange: (save: SaveGameV1) => void; inMission?: boolean }) {
   const [authCode, setAuthCode] = useState('');
   const [authNotice, setAuthNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -484,62 +494,66 @@ function SettingsPanel({ save, onChange }: { save: SaveGameV1; onChange: (save: 
         <p><Gamepad2 size={15} /> Gamepad: left stick, A fire, B ability, X revive, D-pad weapons</p>
       </div>
 
-      <div className="auth-box">
-        <h4>Command Clearance</h4>
-        <p>Enter tactical override or classified authorization codes.</p>
-        <form className="auth-form" onSubmit={handleAuthSubmit}>
-          <input
-            className="auth-input"
-            aria-label="Command clearance code"
-            placeholder="ENTER CLEARANCE CODE"
-            value={authCode}
-            onChange={(e) => {
-              setAuthCode(e.target.value);
-              if (authNotice) setAuthNotice(null);
-            }}
-          />
-          <button type="submit" className="auth-submit">Authorize</button>
-        </form>
-        {authNotice && (
-          <div className={`auth-feedback ${authNotice.error ? 'error' : ''}`}>
-            {authNotice.text}
+      {!inMission && (
+        <>
+          <div className="auth-box">
+            <h4>Command Clearance</h4>
+            <p>Enter tactical override or classified authorization codes.</p>
+            <form className="auth-form" onSubmit={handleAuthSubmit}>
+              <input
+                className="auth-input"
+                aria-label="Command clearance code"
+                placeholder="ENTER CLEARANCE CODE"
+                value={authCode}
+                onChange={(e) => {
+                  setAuthCode(e.target.value);
+                  if (authNotice) setAuthNotice(null);
+                }}
+              />
+              <button type="submit" className="auth-submit">Authorize</button>
+            </form>
+            {authNotice && (
+              <div className={`auth-feedback ${authNotice.error ? 'error' : ''}`}>
+                {authNotice.text}
+              </div>
+            )}
           </div>
-        )}
-      </div>
 
-      <div className="danger-section">
-        <h4>Campaign Data</h4>
-        <p>Reset all campaign progress, weapon masteries, and supply points. Custom keyboard bindings and accessibility settings are preserved.</p>
-        {!confirmReset ? (
-          <button
-            type="button"
-            className="danger-button"
-            onClick={() => setConfirmReset(true)}
-          >
-            Reset Campaign Progress
-          </button>
-        ) : (
-          <div className="action-row" style={{ marginTop: '8px' }}>
-            <button
-              type="button"
-              className="danger-button"
-              onClick={() => {
-                onChange(resetSave(true, save));
-                setConfirmReset(false);
-              }}
-            >
-              Confirm Reset Campaign
-            </button>
-            <button
-              type="button"
-              className="secondary-action small-action"
-              onClick={() => setConfirmReset(false)}
-            >
-              Cancel
-            </button>
+          <div className="danger-section">
+            <h4>Campaign Data</h4>
+            <p>Reset all campaign progress, weapon masteries, and supply points. Custom keyboard bindings and accessibility settings are preserved.</p>
+            {!confirmReset ? (
+              <button
+                type="button"
+                className="danger-button"
+                onClick={() => setConfirmReset(true)}
+              >
+                Reset Campaign Progress
+              </button>
+            ) : (
+              <div className="action-row" style={{ marginTop: '8px' }}>
+                <button
+                  type="button"
+                  className="danger-button"
+                  onClick={() => {
+                    onChange(resetSave(true, save));
+                    setConfirmReset(false);
+                  }}
+                >
+                  Confirm Reset Campaign
+                </button>
+                <button
+                  type="button"
+                  className="secondary-action small-action"
+                  onClick={() => setConfirmReset(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </div>
   );
 }
@@ -556,9 +570,8 @@ function BindingButton({ label, value, onBind }: { label: string; value: string;
       onKeyDown={(event) => {
         if (!listening) return;
         event.preventDefault();
-        onBind(phaserKey(event.code));
+        if (event.code !== 'Escape') onBind(phaserKey(event.code));
         setListening(false);
-        event.currentTarget.blur();
       }}
     >
       {listening ? 'PRESS KEY' : value.replaceAll('_', ' ')}

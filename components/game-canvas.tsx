@@ -15,6 +15,7 @@ export interface MissionOutcome {
 
 export interface MissionController {
   togglePause: (force?: boolean) => void;
+  updateSettings: (settings: SaveGameV1['settings']) => void;
 }
 
 export interface GameCanvasProps {
@@ -23,15 +24,15 @@ export interface GameCanvasProps {
   players: 1 | 2;
   soloRole: SpecialistId;
   difficulty: Difficulty;
+  paused: boolean;
   onCheckpoint: (save: SaveGameV1) => void;
   onFinish: (outcome: MissionOutcome) => void;
-  onPauseToggle?: (paused: boolean) => void;
-  onReady?: (controller: MissionController) => void;
 }
 
 export function GameCanvas(props: GameCanvasProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const deployment = useRef(props);
+  const controllerRef = useRef<(MissionController & { destroy: () => void }) | null>(null);
 
   useEffect(() => {
     deployment.current = props;
@@ -39,14 +40,30 @@ export function GameCanvas(props: GameCanvasProps) {
 
   useEffect(() => {
     let disposed = false;
-    let controller: { destroy: () => void; togglePause: (force?: boolean) => void } | undefined;
     void import('@/lib/phaser-mission').then(({ createMissionGame }) => {
       if (disposed || !hostRef.current) return;
-      controller = createMissionGame(hostRef.current, deployment.current);
-      deployment.current.onReady?.({ togglePause: controller.togglePause });
+      const controller = createMissionGame(hostRef.current, {
+        ...deployment.current,
+        onCheckpoint: (save) => { if (!disposed) deployment.current.onCheckpoint(save); },
+        onFinish: (outcome) => { if (!disposed) deployment.current.onFinish(outcome); },
+      });
+      controllerRef.current = controller;
+      if (deployment.current.paused) controller.togglePause(true);
     });
-    return () => { disposed = true; controller?.destroy(); };
-  }, []); // Mission props are deployment-time snapshots.
+    return () => {
+      disposed = true;
+      controllerRef.current?.destroy();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.togglePause(props.paused);
+  }, [props.paused]);
+
+  useEffect(() => {
+    controllerRef.current?.updateSettings(props.save.settings);
+  }, [props.save.settings]);
 
   return <section ref={hostRef} className="game-canvas" aria-label="Extermination Protocol battlefield" />;
 }

@@ -106,6 +106,7 @@ export interface CheckpointState {
   missionId?: MissionId;
   seed: number;
   completedObjectives?: number;
+  completedSites?: number[];
   destroyedNests?: number;
   teamPoints: number;
   health: [number, number];
@@ -227,13 +228,51 @@ function clampInt(value: unknown, fallback: number, min = 0): number {
   return Math.max(min, Math.floor(value));
 }
 
+function validSeed(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function upgradeTier(value: unknown): number {
+  return Math.floor(clampNum(value, 0, 0, UPGRADE_COSTS.length));
+}
+
+function normalizeInventory(value: unknown, fallback: InventoryState): InventoryState {
+  const inventory = value as Partial<InventoryState> | undefined;
+  const knownWeapon = (id: unknown): id is WeaponId => typeof id === 'string' && Object.hasOwn(WEAPONS, id);
+  const unlocked = Array.isArray(inventory?.unlocked)
+    ? [...new Set(inventory.unlocked.filter(knownWeapon))]
+    : [...fallback.unlocked];
+  if (!unlocked.includes('pistol')) unlocked.unshift('pistol');
+
+  const slots = Array.isArray(inventory?.loadout) ? inventory.loadout : fallback.loadout;
+  const loadout = [...new Set(slots.filter((id) => knownWeapon(id) && unlocked.includes(id)))].slice(0, 4);
+  if (loadout.length === 0) loadout.push('pistol');
+
+  const ammo = { ...fallback.ammo };
+  for (const weapon of Object.keys(ammo) as WeaponId[]) {
+    ammo[weapon] = clampInt(inventory?.ammo?.[weapon], ammo[weapon]);
+  }
+  return { unlocked, loadout, ammo };
+}
+
 export function migrateSave(value: unknown): SaveGameV1 {
   const fallback = createDefaultSave();
   if (!value || typeof value !== 'object') return fallback;
   const candidate = value as Partial<SaveGameV1>;
   if (candidate.version !== 1) return fallback;
+  const seed = validSeed(candidate.seed) ? candidate.seed : fallback.seed;
+  const missionSeeds = { ...fallback.missionSeeds };
+  for (const id of MISSION_ORDER) {
+    const savedSeed = candidate.missionSeeds?.[id];
+    missionSeeds[id] = validSeed(savedSeed) ? savedSeed : missionSeed(seed, id);
+  }
 
   const rawSettings = candidate.settings;
+  const bindings = { ...fallback.settings.bindings };
+  for (const action of Object.keys(bindings) as (keyof KeyBindings)[]) {
+    const binding = rawSettings?.bindings?.[action];
+    if (typeof binding === 'string' && binding.trim()) bindings[action] = binding.trim().toUpperCase();
+  }
   const settings: GameSettings = {
     uiScale: clampNum(rawSettings?.uiScale, fallback.settings.uiScale, 0.75, 1.5),
     aimAssist: clampNum(rawSettings?.aimAssist, fallback.settings.aimAssist, 0.5, 1.5),
@@ -244,71 +283,70 @@ export function migrateSave(value: unknown): SaveGameV1 {
     blood: typeof rawSettings?.blood === 'boolean' ? rawSettings.blood : fallback.settings.blood,
     colorSafe: typeof rawSettings?.colorSafe === 'boolean' ? rawSettings.colorSafe : fallback.settings.colorSafe,
     subtitles: typeof rawSettings?.subtitles === 'boolean' ? rawSettings.subtitles : fallback.settings.subtitles,
-    bindings: { ...fallback.settings.bindings, ...rawSettings?.bindings },
+    bindings,
   };
 
-  const inventories = (candidate.inventories ?? fallback.inventories).map((inventory) => {
-    const unlocked = Array.isArray(inventory?.unlocked)
-      ? inventory.unlocked.filter((id): id is WeaponId => id in WEAPONS)
-      : ['pistol', 'rifle'];
-    if (!unlocked.includes('pistol')) unlocked.unshift('pistol');
-
-    let loadout = Array.isArray(inventory?.loadout)
-      ? inventory.loadout.filter((id): id is WeaponId => id in WEAPONS && unlocked.includes(id)).slice(0, 4)
-      : ['pistol', 'rifle'];
-    if (loadout.length === 0) loadout = ['pistol'];
-
-    const rawAmmo = inventory?.ammo ?? {};
-    const ammo = baseAmmo();
-    for (const weapon of Object.keys(ammo) as WeaponId[]) {
-      if (typeof rawAmmo[weapon] === 'number' && !Number.isNaN(rawAmmo[weapon])) {
-        ammo[weapon] = Math.max(0, Math.floor(rawAmmo[weapon]));
-      }
-    }
-    return { unlocked, loadout, ammo };
-  }) as [InventoryState, InventoryState];
+  const inventories: SaveGameV1['inventories'] = [
+    normalizeInventory(candidate.inventories?.[0], fallback.inventories[0]),
+    normalizeInventory(candidate.inventories?.[1], fallback.inventories[1]),
+  ];
 
   let checkpoint: CheckpointState | null = null;
   if (candidate.checkpoint && typeof candidate.checkpoint === 'object') {
     const cp = candidate.checkpoint;
-    const missionId = cp.missionId && cp.missionId in MISSIONS ? cp.missionId : 'dead-harvest';
-    const completed = clampInt(cp.completedObjectives ?? cp.destroyedNests, 0);
+    const missionId = cp.missionId && MISSION_ORDER.includes(cp.missionId) ? cp.missionId : 'dead-harvest';
+    const mission = MISSIONS[missionId];
+    const checkpointSeed = validSeed(cp.seed) ? cp.seed : missionSeeds[missionId];
+    // Earlier versions could persist a generated mission seed beside a legacy checkpoint.
+    missionSeeds[missionId] = checkpointSeed;
+    const sites = selectNestSites(checkpointSeed, mission.objectiveCount, mission.siteCount);
+    const savedSites = cp.completedSites;
+    const completedSites = Array.isArray(savedSites)
+      ? sites.filter((site) => savedSites.includes(site))
+      : undefined;
+    const completed = completedSites?.length ?? Math.min(mission.objectiveCount, clampInt(cp.completedObjectives ?? cp.destroyedNests, 0));
     const health: [number, number] = [
       clampNum(cp.health?.[0], 100, 1, 300),
       clampNum(cp.health?.[1], 100, 1, 300),
     ];
-    const cpInventories = (cp.inventories ?? inventories).map((inv) => ({
-      unlocked: Array.isArray(inv?.unlocked) ? inv.unlocked.filter((id): id is WeaponId => id in WEAPONS) : ['pistol'],
-      loadout: Array.isArray(inv?.loadout) ? inv.loadout.filter((id): id is WeaponId => id in WEAPONS).slice(0, 4) : ['pistol'],
-      ammo: { ...baseAmmo(), ...inv?.ammo },
-    })) as [InventoryState, InventoryState];
     checkpoint = {
       missionId,
-      seed: typeof cp.seed === 'number' && Number.isFinite(cp.seed) ? cp.seed : (candidate.seed ?? fallback.seed),
+      seed: checkpointSeed,
       completedObjectives: completed,
+      ...(completedSites && { completedSites }),
       destroyedNests: missionId === 'dead-harvest' ? completed : undefined,
       teamPoints: clampInt(cp.teamPoints, 0),
       health,
-      inventories: cpInventories,
+      inventories: [
+        normalizeInventory(cp.inventories?.[0], inventories[0]),
+        normalizeInventory(cp.inventories?.[1], inventories[1]),
+      ],
     };
+  }
+
+  const { weapons, ...squadUpgrades } = fallback.upgrades;
+  for (const track of Object.keys(squadUpgrades) as (keyof typeof squadUpgrades)[]) {
+    squadUpgrades[track] = upgradeTier(candidate.upgrades?.[track]);
+  }
+  for (const weapon of Object.keys(weapons) as WeaponId[]) {
+    weapons[weapon] = upgradeTier(candidate.upgrades?.weapons?.[weapon]);
   }
 
   return {
     ...fallback,
     ...candidate,
+    seed,
     points: clampInt(candidate.points, 0),
     lifetimeKills: clampInt(candidate.lifetimeKills, 0),
     bestMissionScore: clampInt(candidate.bestMissionScore, 0),
     clears: clampInt(candidate.clears, 0),
     cheatEnabled: Boolean(candidate.cheatEnabled),
     inventories,
-    completedMissions: candidate.completedMissions?.filter((id): id is MissionId => id in MISSIONS) ?? (candidate.clears ? ['dead-harvest'] : []),
-    missionSeeds: { ...fallback.missionSeeds, ...candidate.missionSeeds },
-    upgrades: {
-      ...fallback.upgrades,
-      ...candidate.upgrades,
-      weapons: { ...fallback.upgrades.weapons, ...candidate.upgrades?.weapons },
-    },
+    completedMissions: Array.isArray(candidate.completedMissions)
+      ? MISSION_ORDER.filter((id) => candidate.completedMissions?.includes(id))
+      : clampInt(candidate.clears, 0) > 0 ? ['dead-harvest'] : [],
+    missionSeeds,
+    upgrades: { ...squadUpgrades, weapons },
     settings,
     checkpoint,
   };
@@ -381,6 +419,35 @@ export function purchaseWeaponUpgrade(save: SaveGameV1, weapon: WeaponId): SaveG
   return { ...save, points: save.points - cost, upgrades: { ...save.upgrades, weapons: { ...save.upgrades.weapons, [weapon]: level + 1 } } };
 }
 
+export function restoreInventory(inventory: InventoryState, checkpoint?: InventoryState): InventoryState {
+  if (!checkpoint) return structuredClone(inventory);
+  const restored = structuredClone(checkpoint);
+  for (const weapon of inventory.unlocked) {
+    if (restored.unlocked.includes(weapon)) continue;
+    restored.unlocked.push(weapon);
+    restored.ammo[weapon] = inventory.ammo[weapon];
+  }
+  return restored;
+}
+
+export function toggleWeaponLoadout(save: SaveGameV1, player: 0 | 1, weapon: WeaponId): SaveGameV1 {
+  const inventory = save.inventories[player];
+  if (!inventory.unlocked.includes(weapon)) return save;
+  const selected = inventory.loadout.includes(weapon)
+    ? inventory.loadout.filter((slot) => slot !== weapon)
+    : [...inventory.loadout, weapon].slice(-4);
+  const loadout: WeaponId[] = selected.length ? selected : ['pistol'];
+  const inventories: SaveGameV1['inventories'] = [...save.inventories];
+  inventories[player] = { ...inventory, loadout };
+  const checkpoint = save.checkpoint;
+  if (!checkpoint) return { ...save, inventories };
+
+  const checkpointInventories: SaveGameV1['inventories'] = [...checkpoint.inventories];
+  const restored = restoreInventory(inventory, checkpointInventories[player]);
+  checkpointInventories[player] = { ...restored, loadout: [...loadout] };
+  return { ...save, inventories, checkpoint: { ...checkpoint, inventories: checkpointInventories } };
+}
+
 export function unlockDisintegrator(save: SaveGameV1, cheat = true): SaveGameV1 {
   const inventories = save.inventories.map((inventory) => ({
     ...inventory,
@@ -407,10 +474,10 @@ export function clearCheckpoint(save: SaveGameV1): SaveGameV1 {
   return { ...save, checkpoint: null };
 }
 
-export function resetSave(keepBindings = true, currentSave?: SaveGameV1): SaveGameV1 {
+export function resetSave(keepSettings = true, currentSave?: SaveGameV1): SaveGameV1 {
   const fresh = createDefaultSave();
-  if (keepBindings && currentSave?.settings?.bindings) {
-    return { ...fresh, settings: { ...fresh.settings, bindings: { ...currentSave.settings.bindings } } };
+  if (keepSettings && currentSave) {
+    return { ...fresh, settings: { ...currentSave.settings, bindings: { ...currentSave.settings.bindings } } };
   }
   return fresh;
 }

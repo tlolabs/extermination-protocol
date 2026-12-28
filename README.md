@@ -1,11 +1,11 @@
 # Extermination Protocol
 
-A local-first 2.5D military zombie shooter built with Phaser, TypeScript, React, and Vite/Vinext.
+A local-first 2.5D military zombie shooter built with Phaser, TypeScript, React, and Vite.
 
 ## Run locally
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
@@ -13,13 +13,13 @@ Open the local URL printed by the development server. Use `npm test`, `npm run l
 
 ## Deploy to DreamHost
 
-Create the static production package:
+Build the static site:
 
 ```bash
-npm run build:dreamhost
+npm run build
 ```
 
-Upload **the contents** of `dist-dreamhost/` to the website directory assigned to your domain in DreamHost—not the enclosing `dist-dreamhost` folder. Connect with SFTP on port 22 using the credentials shown under **Manage Websites → Content** in the DreamHost panel. After uploading, `index.html` should be directly inside a path such as `/home/username/example.com/`.
+Run `npm run preview` to check the production build locally. Upload **the contents of `dist/`** to the website directory assigned to your domain in DreamHost. Connect with SFTP on port 22 using the credentials shown under **Manage Websites → Content** in the DreamHost panel. After uploading, `index.html` should be directly inside a path such as `/home/username/example.com/`.
 
 The build expects to be served from the root of a domain or subdomain. If the site already contains files, back them up before replacing anything. Game saves remain local to each visitor's browser.
 

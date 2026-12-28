@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { GameShell } from './components/game-shell';
-import './app/globals.css';
+import './components/globals.css';
 
 const root = document.getElementById('root');
 

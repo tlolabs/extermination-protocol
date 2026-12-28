@@ -1,8 +1,8 @@
 import * as Phaser from 'phaser';
 import type { GameCanvasProps, MissionOutcome } from '@/components/game-canvas';
 import {
-  ENEMIES, MISSIONS, WEAPONS, recordCheckpoint, selectAutoTarget, selectNestSites,
-  type EnemyId, type InventoryState, type MissionDefinition, type SaveGameV1, type SpecialistId, type WeaponId,
+  DEFAULT_BINDINGS, ENEMIES, MISSIONS, WEAPONS, recordCheckpoint, restoreInventory, selectAutoTarget, selectNestSites,
+  type EnemyId, type GameSettings, type InventoryState, type KeyBindings, type MissionDefinition, type SaveGameV1, type SpecialistId, type WeaponId,
 } from './game-model';
 
 interface PlayerRuntime {
@@ -38,6 +38,7 @@ interface EnemyRuntime {
 
 interface NestRuntime {
   uid: string;
+  site: number;
   body: Phaser.GameObjects.Container;
   bar: Phaser.GameObjects.Graphics;
   hp: number;
@@ -80,8 +81,8 @@ function cloneInventory(inventory: InventoryState): InventoryState {
 function diamond(graphics: Phaser.GameObjects.Graphics, x: number, y: number, width: number, height: number, color: number, alpha = 1) {
   graphics.fillStyle(color, alpha);
   graphics.fillPoints([
-    new Phaser.Geom.Point(x, y - height / 2), new Phaser.Geom.Point(x + width / 2, y),
-    new Phaser.Geom.Point(x, y + height / 2), new Phaser.Geom.Point(x - width / 2, y),
+    new Phaser.Math.Vector2(x, y - height / 2), new Phaser.Math.Vector2(x + width / 2, y),
+    new Phaser.Math.Vector2(x, y + height / 2), new Phaser.Math.Vector2(x - width / 2, y),
   ], true);
 }
 
@@ -97,6 +98,7 @@ function makeUnit(scene: Phaser.Scene, x: number, y: number, color: number, radi
 class MissionScene extends Phaser.Scene {
   private props: GameCanvasProps;
   private currentSave: SaveGameV1;
+  private settings: GameSettings;
   private victoryImmunity = false;
   private players: PlayerRuntime[] = [];
   private enemies: EnemyRuntime[] = [];
@@ -104,9 +106,11 @@ class MissionScene extends Phaser.Scene {
   private pickups: PickupRuntime[] = [];
   private hazards: HazardRuntime[] = [];
   private boss: BossRuntime | null = null;
-  private keys!: Record<string, Phaser.Input.Keyboard.Key>;
+  private keys!: Record<keyof KeyBindings | `slot${1 | 2}${1 | 2 | 3 | 4}`, Phaser.Input.Keyboard.Key>;
+  private enterKeysDown = new Set<string>();
   private score = 0;
   private destroyedNests = 0;
+  private completedSites = new Set<number>();
   private mission: MissionDefinition;
   private missionSeed: number;
   private random: () => number;
@@ -114,6 +118,7 @@ class MissionScene extends Phaser.Scene {
   private wave = 0;
   private ended = false;
   private pausedGame = false;
+  private missionTime = 0;
   private lastSpawnAt = 0;
   private statusText!: Phaser.GameObjects.Text;
   private objectiveText!: Phaser.GameObjects.Text;
@@ -129,6 +134,7 @@ class MissionScene extends Phaser.Scene {
     super('mission');
     this.props = props;
     this.currentSave = structuredClone(props.save);
+    this.settings = props.save.settings;
     this.mission = MISSIONS[props.missionId];
     this.missionSeed = props.save.missionSeeds[props.missionId] ?? props.save.seed;
     let state = this.missionSeed || 12345;
@@ -145,17 +151,40 @@ class MissionScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor('#121a16').setBounds(0, 0, WORLD_W, WORLD_H);
     this.drawWorld();
     this.createPlayers();
-    this.createNests();
     this.createHud();
     this.createInputs();
+    this.createNests();
     this.spawnOpeningForce();
     const opening = this.mission.objectiveKind === 'nests'
       ? 'COMMAND: Find the nests. Burn the infection out at the root.'
       : this.mission.objectiveKind === 'rescues'
         ? 'COMMAND: Reach each convoy position and hold the perimeter.'
         : 'COMMAND: Clear each reactor control and hold INTERACT to shut it down.';
-    this.radio(opening, 5200);
+    if (!this.boss) this.radio(opening, 5200);
+    if (this.pausedGame) this.applyPauseState();
+    const advanceMissionTime = (_time: number, delta: number) => {
+      if (!this.pausedGame) this.missionTime += delta;
+    };
+    this.events.on(Phaser.Scenes.Events.PRE_UPDATE, advanceMissionTime);
+    // Phaser assigns both Enter keys the same numeric key code.
+    const updateEnterKeys = (event: KeyboardEvent) => {
+      if (event.code !== 'Enter' && event.code !== 'NumpadEnter') return;
+      if (event.type === 'keyup') {
+        this.enterKeysDown.delete(event.code);
+      } else if (!this.pausedGame && !event.defaultPrevented &&
+        !(event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea, a[href], [contenteditable]'))) {
+        this.enterKeysDown.add(event.code);
+      }
+    };
+    const resetEnterKeys = () => this.enterKeysDown.clear();
+    window.addEventListener('keydown', updateEnterKeys);
+    window.addEventListener('keyup', updateEnterKeys);
+    window.addEventListener('blur', resetEnterKeys);
     const cleanup = () => {
+      this.events.off(Phaser.Scenes.Events.PRE_UPDATE, advanceMissionTime);
+      window.removeEventListener('keydown', updateEnterKeys);
+      window.removeEventListener('keyup', updateEnterKeys);
+      window.removeEventListener('blur', resetEnterKeys);
       void this.audio?.close();
       this.audio = null;
     };
@@ -201,13 +230,13 @@ class MissionScene extends Phaser.Scene {
       const maxHp = (specialist === 'heavy' ? 135 : 105) * (1 + healthTier * 0.1);
       const checkpoint = this.props.save.checkpoint?.missionId === this.props.missionId && this.props.save.checkpoint.seed === this.missionSeed ? this.props.save.checkpoint : null;
       const resumeHealth = checkpoint?.health[index] ?? maxHp;
-      const resumeInventory = checkpoint?.inventories[index] ?? this.props.save.inventories[index];
+      const resumeInventory = restoreInventory(this.props.save.inventories[index], checkpoint?.inventories[index]);
       const body = makeUnit(this, 1010 + index * 58, 820 + index * 32, specialist === 'heavy' ? 0x456154 : 0x3c6570, 19, specialist === 'heavy' ? 0xffaa32 : 0x55e5d0);
       const marker = this.add.graphics().setDepth(5000);
       this.players.push({
         id: index as 0 | 1, specialist, body, marker, hp: Math.min(maxHp, Math.max(1, resumeHealth)), maxHp, downed: false, downedAt: 0,
         camouflagedUntil: 0, abilityReadyAt: 0, fireReadyAt: 0, currentSlot: 0,
-        inventory: cloneInventory(resumeInventory), kills: 0, revives: 0, shots: 0, hits: 0,
+        inventory: resumeInventory, kills: 0, revives: 0, shots: 0, hits: 0,
       });
     });
   }
@@ -215,11 +244,13 @@ class MissionScene extends Phaser.Scene {
   private createNests() {
     const checkpoint = this.props.save.checkpoint?.missionId === this.props.missionId && this.props.save.checkpoint.seed === this.missionSeed ? this.props.save.checkpoint : null;
     const checkpointCount = checkpoint?.completedObjectives ?? checkpoint?.destroyedNests ?? 0;
-    this.destroyedNests = checkpointCount;
     this.score = checkpoint?.teamPoints ?? 0;
     const choices = selectNestSites(this.missionSeed, this.mission.objectiveCount, this.mission.siteCount);
+    const completedSites = checkpoint?.completedSites ?? choices.slice(0, checkpointCount);
+    this.completedSites = new Set(choices.filter((site) => completedSites.includes(site)));
+    this.destroyedNests = this.completedSites.size;
     choices.forEach((site, index) => {
-      if (index < checkpointCount) return;
+      if (this.completedSites.has(site)) return;
       const [x, y] = NEST_SITES[site];
       const accent = this.mission.boss.accent;
       const glow = this.add.ellipse(0, 12, 104, 48, accent, 0.18);
@@ -228,11 +259,11 @@ class MissionScene extends Phaser.Scene {
       const body = this.add.container(x, y, [glow, base, core]).setDepth(y);
       this.tweens.add({ targets: core, scale: 1.25, alpha: 0.65, duration: 760, yoyo: true, repeat: -1 });
       const bar = this.add.graphics().setDepth(y + 25);
-      const nest: NestRuntime = { uid: `nest-${index}`, body, bar, hp: 320, maxHp: 320, dead: false, progress: 0, engaged: false };
+      const nest: NestRuntime = { uid: `nest-${index}`, site, body, bar, hp: 320, maxHp: 320, dead: false, progress: 0, engaged: false };
       this.drawNestBar(nest);
       this.nests.push(nest);
     });
-    if (checkpointCount >= this.mission.objectiveCount) this.spawnBoss();
+    if (this.destroyedNests >= this.mission.objectiveCount) this.spawnBoss();
   }
 
   private drawNestBar(nest: NestRuntime) {
@@ -255,22 +286,61 @@ class MissionScene extends Phaser.Scene {
 
   public togglePause(force?: boolean) {
     if (this.ended) return;
-    this.pausedGame = force ?? !this.pausedGame;
-    this.props.onPauseToggle?.(this.pausedGame);
+    const paused = force ?? !this.pausedGame;
+    if (paused === this.pausedGame) return;
+    this.pausedGame = paused;
+    if (this.keys) this.applyPauseState();
+  }
+
+  private applyPauseState() {
+    this.time.paused = this.pausedGame;
+    this.enterKeysDown.clear();
+    if (this.pausedGame) {
+      this.tweens.pauseAll();
+      this.input.keyboard?.disableGlobalCapture().resetKeys();
+    } else {
+      // Discard paused wall time before the manager advances its tweens again.
+      this.tweens.getDelta(true);
+      this.tweens.resumeAll();
+      this.input.keyboard?.enableGlobalCapture().resetKeys();
+    }
     this.radio(this.pausedGame ? 'PAUSED — Press ESC to return to the field' : 'COMMAND: Operation resumed.', 1800);
+  }
+
+  public updateSettings(settings: GameSettings) {
+    const previous = this.settings;
+    this.settings = settings;
+    if (!this.keys) return;
+    if (previous.bindings !== settings.bindings) {
+      this.input.keyboard?.removeAllKeys(true, true);
+      this.createInputs();
+      if (this.pausedGame) this.input.keyboard?.disableGlobalCapture();
+    }
+    if (previous.flashes && !settings.flashes) this.cameras.main.flashEffect.reset();
+    if (previous.screenShake && !settings.screenShake) this.cameras.main.shakeEffect.reset();
+    if (!settings.subtitles) this.radioText.setVisible(false);
   }
 
   private createInputs() {
     const keyboard = this.input.keyboard!;
+    const keyCodes: Readonly<Record<string, number>> = Phaser.Input.Keyboard.KeyCodes;
+    const bindings = Object.fromEntries(Object.entries(DEFAULT_BINDINGS).map(([action, fallback]) => {
+      const binding = this.settings.bindings[action as keyof KeyBindings];
+      const key = binding === 'NUMPAD_ENTER' ? 'ENTER' : binding;
+      return [action, Object.hasOwn(keyCodes, key) ? key : fallback === 'NUMPAD_ENTER' ? 'ENTER' : fallback];
+    }));
     this.keys = keyboard.addKeys({
-      w: this.props.save.settings.bindings.p1Up, a: this.props.save.settings.bindings.p1Left, s: this.props.save.settings.bindings.p1Down, d: this.props.save.settings.bindings.p1Right, fire1: this.props.save.settings.bindings.p1Fire, ability1: this.props.save.settings.bindings.p1Ability, interact1: this.props.save.settings.bindings.p1Revive,
+      ...bindings,
       slot11: 'ONE', slot12: 'TWO', slot13: 'THREE', slot14: 'FOUR',
-      up: this.props.save.settings.bindings.p2Up, left: this.props.save.settings.bindings.p2Left, down: this.props.save.settings.bindings.p2Down, right: this.props.save.settings.bindings.p2Right, fire2: this.props.save.settings.bindings.p2Fire, ability2: this.props.save.settings.bindings.p2Ability, interact2: this.props.save.settings.bindings.p2Revive,
-      slot21: 'NUMPAD_FOUR', slot22: 'NUMPAD_FIVE', slot23: 'NUMPAD_SIX', slot24: 'NUMPAD_SEVEN', pause: 'ESC',
-    }) as Record<string, Phaser.Input.Keyboard.Key>;
-    keyboard.on('keydown-ESC', () => {
-      this.togglePause();
-    });
+      slot21: 'NUMPAD_FOUR', slot22: 'NUMPAD_FIVE', slot23: 'NUMPAD_SIX', slot24: 'NUMPAD_SEVEN',
+    }) as typeof this.keys;
+    keyboard.removeCapture(Phaser.Input.Keyboard.KeyCodes.ENTER);
+  }
+
+  private keyPressed(action: keyof KeyBindings) {
+    const key = this.keys[action];
+    if (key.keyCode !== Phaser.Input.Keyboard.KeyCodes.ENTER) return key.isDown;
+    return this.enterKeysDown.has(this.settings.bindings[action] === 'ENTER' ? 'Enter' : 'NumpadEnter');
   }
 
   private createHud() {
@@ -336,12 +406,13 @@ class MissionScene extends Phaser.Scene {
     eyes.setFillStyle(this.mission.boss.accent);
     hub.setStrokeStyle(5, this.mission.boss.accent);
     const hp = this.mission.boss.health * difficultyScale[this.props.difficulty];
-    this.boss = { uid: 'boss', body, hp, maxHp: hp, attackReadyAt: this.time.now + 2600, toxicReadyAt: this.time.now + 6000, dead: false };
-    this.cameras.main.flash(350, 100, 235, 205, !this.props.save.settings.flashes);
+    this.boss = { uid: 'boss', body, hp, maxHp: hp, attackReadyAt: this.missionTime + 2600, toxicReadyAt: this.missionTime + 6000, dead: false };
+    if (this.settings.flashes) this.cameras.main.flash(350, 100, 235, 205);
     this.radio(`COMMAND: ${this.mission.boss.name.toUpperCase()} CONTACT — eight barrels, heavy armor. Move!`, 5000);
   }
 
-  update(time: number, delta: number) {
+  update(_time: number, delta: number) {
+    const time = this.missionTime;
     if (this.ended || this.pausedGame) { this.updateHud(time); return; }
     const seconds = Math.min(delta / 1000, 0.04);
     this.updatePlayers(time, seconds);
@@ -408,8 +479,8 @@ class MissionScene extends Phaser.Scene {
       const mag = Math.hypot(gamepad.leftStick.x, gamepad.leftStick.y);
       if (mag > deadzone) return { x: gamepad.leftStick.x, y: gamepad.leftStick.y };
     }
-    if (player.id === 0) return { x: Number(this.keys.d.isDown) - Number(this.keys.a.isDown), y: Number(this.keys.s.isDown) - Number(this.keys.w.isDown) };
-    return { x: Number(this.keys.right.isDown) - Number(this.keys.left.isDown), y: Number(this.keys.down.isDown) - Number(this.keys.up.isDown) };
+    if (player.id === 0) return { x: Number(this.keyPressed('p1Right')) - Number(this.keyPressed('p1Left')), y: Number(this.keyPressed('p1Down')) - Number(this.keyPressed('p1Up')) };
+    return { x: Number(this.keyPressed('p2Right')) - Number(this.keyPressed('p2Left')), y: Number(this.keyPressed('p2Down')) - Number(this.keyPressed('p2Up')) };
   }
 
   private controlPlayer(player: PlayerRuntime, time: number, seconds: number) {
@@ -463,20 +534,10 @@ class MissionScene extends Phaser.Scene {
     player.body.x = Phaser.Math.Clamp(player.body.x, 45, WORLD_W - 45);
     player.body.y = Phaser.Math.Clamp(player.body.y, 75, WORLD_H - 45);
 
-    // Companion automatic weapon management:
     const currentWeapon = player.inventory.loadout[player.currentSlot] ?? 'pistol';
-    if (currentWeapon !== 'pistol' && player.inventory.ammo[currentWeapon] <= 0) {
-      let foundSlot = -1;
-      for (let i = 0; i < player.inventory.loadout.length; i++) {
-        const candidate = player.inventory.loadout[i];
-        if (candidate === 'pistol' || (player.inventory.ammo[candidate] ?? 0) > 0) {
-          foundSlot = i;
-          break;
-        }
-      }
-      if (foundSlot !== -1) {
-        player.currentSlot = foundSlot;
-      }
+    if (player.currentSlot < 0 || (currentWeapon !== 'pistol' && player.inventory.ammo[currentWeapon] <= 0)) {
+      // A missing slot uses the pistol until an equipped weapon has ammo again.
+      player.currentSlot = player.inventory.loadout.findIndex((weapon) => weapon === 'pistol' || player.inventory.ammo[weapon] > 0);
     }
 
     if (nearest && !isLeaderDown) this.fire(player, time);
@@ -488,17 +549,17 @@ class MissionScene extends Phaser.Scene {
   private firePressed(player: PlayerRuntime) {
     const pad = this.input.gamepad?.gamepads[player.id];
     const mouseFire = player.id === 0 && Boolean(this.input.activePointer?.isDown);
-    return Boolean(pad?.buttons[0].pressed || (player.id === 0 ? this.keys.fire1.isDown : this.keys.fire2.isDown) || mouseFire);
+    return Boolean(pad?.buttons[0]?.pressed || this.keyPressed(player.id === 0 ? 'p1Fire' : 'p2Fire') || mouseFire);
   }
 
   private abilityPressed(player: PlayerRuntime) {
     const pad = this.input.gamepad?.gamepads[player.id];
-    return Boolean(pad?.buttons[1].pressed || (player.id === 0 ? this.keys.ability1.isDown : this.keys.ability2.isDown));
+    return Boolean(pad?.buttons[1]?.pressed || this.keyPressed(player.id === 0 ? 'p1Ability' : 'p2Ability'));
   }
 
   private interactPressed(player: PlayerRuntime) {
     const pad = this.input.gamepad?.gamepads[player.id];
-    return Boolean(pad?.buttons[2].pressed || (player.id === 0 ? this.keys.interact1.isDown : this.keys.interact2.isDown));
+    return Boolean(pad?.buttons[2]?.pressed || this.keyPressed(player.id === 0 ? 'p1Revive' : 'p2Revive'));
   }
 
   private readSlots(player: PlayerRuntime) {
@@ -514,7 +575,7 @@ class MissionScene extends Phaser.Scene {
       ...(this.mission.objectiveKind === 'nests' ? this.nests.filter((n) => !n.dead).map((nest) => ({ runtime: nest, body: nest.body, id: nest.uid, distance: Phaser.Math.Distance.Between(player.body.x, player.body.y, nest.body.x, nest.body.y), threat: 0, lineOfSight: true })) : []),
       ...(this.boss && !this.boss.dead ? [{ runtime: this.boss, body: this.boss.body, id: this.boss.uid, distance: Phaser.Math.Distance.Between(player.body.x, player.body.y, this.boss.body.x, this.boss.body.y), threat: 10, lineOfSight: true, boss: true }] : []),
     ];
-    const selected = selectAutoTarget(candidates, range * this.props.save.settings.aimAssist);
+    const selected = selectAutoTarget(candidates, range * this.settings.aimAssist);
     return selected ? candidates.find((candidate) => candidate.id === selected.id) ?? null : null;
   }
 
@@ -550,18 +611,18 @@ class MissionScene extends Phaser.Scene {
 
         if (maxPierce > 1) {
           let pierced = 1;
-          const shotRay = new Phaser.Geom.Line(player.body.x, player.body.y, endX, endY);
+          const directionX = Math.cos(angle);
+          const directionY = Math.sin(angle);
           for (let eIdx = 0; eIdx < this.enemies.length && pierced < maxPierce; eIdx++) {
             const enemy = this.enemies[eIdx];
             if (enemy.dead || enemy.uid === target.id) continue;
-            const pt = Phaser.Geom.Line.GetNearestPoint(shotRay, new Phaser.Geom.Point(enemy.body.x, enemy.body.y));
-            if (Phaser.Math.Distance.Between(pt.x, pt.y, enemy.body.x, enemy.body.y) <= 24) {
-              const enemyDist = Phaser.Math.Distance.Between(player.body.x, player.body.y, enemy.body.x, enemy.body.y);
-              if (enemyDist <= base.range) {
-                this.damageHostile(enemy, damage * 0.85, player, base);
-                pierced++;
-              }
-            }
+            const offsetX = enemy.body.x - player.body.x;
+            const offsetY = enemy.body.y - player.body.y;
+            if (offsetX * directionX + offsetY * directionY <= 0) continue;
+            if (Math.abs(offsetX * directionY - offsetY * directionX) > 24) continue;
+            if (offsetX * offsetX + offsetY * offsetY > base.range * base.range) continue;
+            this.damageHostile(enemy, damage * 0.85, player, base);
+            pierced++;
           }
         }
       }
@@ -598,7 +659,7 @@ class MissionScene extends Phaser.Scene {
     player.kills++;
     const def = ENEMIES[enemy.type];
     if (def.explosive) this.explosion(enemy.body.x, enemy.body.y, 85, 36, player, true);
-    if (this.props.save.settings.blood) {
+    if (this.settings.blood) {
       const splat = this.add.ellipse(enemy.body.x, enemy.body.y + 11, 35, 14, 0x5b2822, 0.5).setDepth(enemy.body.y - 2);
       this.tweens.add({ targets: splat, alpha: 0.12, duration: 7000, onComplete: () => splat.destroy() });
     }
@@ -657,7 +718,8 @@ class MissionScene extends Phaser.Scene {
     if (nest.dead) return;
     nest.dead = true;
     nest.bar.destroy();
-    this.destroyedNests++;
+    this.completedSites.add(nest.site);
+    this.destroyedNests = this.completedSites.size;
     if (!nest.engaged) this.spawnWave(nest);
     const blast = this.add.circle(nest.body.x, nest.body.y, 25, this.mission.boss.accent, 0.85).setDepth(9100);
     this.tweens.add({ targets: blast, scale: 5, alpha: 0, duration: 650, onComplete: () => blast.destroy() });
@@ -670,6 +732,7 @@ class MissionScene extends Phaser.Scene {
       missionId: this.props.missionId,
       seed: this.missionSeed,
       completedObjectives: this.destroyedNests,
+      completedSites: [...this.completedSites],
       destroyedNests: this.mission.objectiveKind === 'nests' ? this.destroyedNests : undefined,
       teamPoints: this.score,
       health: [this.players[0].hp, this.players[1].hp],
@@ -701,7 +764,7 @@ class MissionScene extends Phaser.Scene {
         const angle = Phaser.Math.Angle.Between(enemy.body.x, enemy.body.y, target.body.x, target.body.y);
         enemy.body.x += Math.cos(angle) * def.speed * difficultyScale[this.props.difficulty] * seconds;
         enemy.body.y += Math.sin(angle) * def.speed * difficultyScale[this.props.difficulty] * seconds;
-      } else if (time > enemy.hitReadyAt) {
+      } else if (distance <= def.radius + 20 && time > enemy.hitReadyAt) {
         enemy.hitReadyAt = time + 900;
         this.damagePlayer(target, def.damage);
       }
@@ -745,12 +808,12 @@ class MissionScene extends Phaser.Scene {
       if (boss.dead || this.ended) { line.destroy(); return; }
       line.clear().lineStyle(5, 0xffe0a6, 0.95).lineBetween(originX, originY, targetX, targetY);
       const firingLine = new Phaser.Geom.Line(originX, originY, targetX, targetY);
+      const hitArea = new Phaser.Geom.Circle(0, 0, 52);
       this.players.filter((player) => !player.downed).forEach((player) => {
-        const nearest = Phaser.Geom.Line.GetNearestPoint(firingLine, new Phaser.Geom.Point(player.body.x, player.body.y));
-        const distance = Phaser.Math.Distance.Between(nearest.x, nearest.y, player.body.x, player.body.y);
-        if (distance < 52) this.damagePlayer(player, 30 * difficultyScale[this.props.difficulty]);
+        hitArea.setPosition(player.body.x, player.body.y);
+        if (Phaser.Geom.Intersects.LineToCircle(firingLine, hitArea)) this.damagePlayer(player, 30 * difficultyScale[this.props.difficulty]);
       });
-      if (this.props.save.settings.screenShake) this.cameras.main.shake(220, 0.006);
+      if (this.settings.screenShake) this.cameras.main.shake(220, 0.006);
       this.time.delayedCall(240, () => line.destroy());
     });
   }
@@ -761,7 +824,7 @@ class MissionScene extends Phaser.Scene {
       const x = player.body.x + (this.random() - 0.5) * 80;
       const y = player.body.y + (this.random() - 0.5) * 80;
       const body = this.add.graphics().setDepth(y - 1).fillStyle(0x53e4c7, 0.26).fillCircle(x, y, 68).lineStyle(3, 0x5df4d5, 0.8).strokeCircle(x, y, 68);
-      this.hazards.push({ body, x, y, expiresAt: this.time.now + 5200, tickAt: this.time.now + 750, radius: 68, damage: 8 });
+      this.hazards.push({ body, x, y, expiresAt: this.missionTime + 5200, tickAt: this.missionTime + 750, radius: 68, damage: 8 });
     });
   }
 
@@ -771,7 +834,7 @@ class MissionScene extends Phaser.Scene {
       const x = player.body.x + (this.random() - 0.5) * 120;
       const y = player.body.y + (this.random() - 0.5) * 120;
       const body = this.add.graphics().setDepth(y - 1).fillStyle(0xff6b3d, 0.18).fillCircle(x, y, 82).lineStyle(4, 0xffa03d, 0.9).strokeCircle(x, y, 82);
-      this.hazards.push({ body, x, y, expiresAt: this.time.now + 3900, tickAt: this.time.now + 900, radius: 82, damage: 12 });
+      this.hazards.push({ body, x, y, expiresAt: this.missionTime + 3900, tickAt: this.missionTime + 900, radius: 82, damage: 12 });
     });
   }
 
@@ -782,7 +845,7 @@ class MissionScene extends Phaser.Scene {
       const x = Phaser.Math.Clamp(living.body.x + (this.random() - 0.5) * 360, 80, WORLD_W - 80);
       const y = Phaser.Math.Clamp(living.body.y + (this.random() - 0.5) * 300, 100, WORLD_H - 80);
       const body = this.add.graphics().setDepth(y - 1).fillStyle(0x62efff, 0.15).fillCircle(x, y, 62).lineStyle(4, 0xb7ffff, 0.84).strokeCircle(x, y, 62);
-      this.hazards.push({ body, x, y, expiresAt: this.time.now + 4500, tickAt: this.time.now + 650, radius: 62, damage: 10 });
+      this.hazards.push({ body, x, y, expiresAt: this.missionTime + 4500, tickAt: this.missionTime + 650, radius: 62, damage: 10 });
     }
     for (let index = 0; index < 3; index++) this.spawnEnemy(index === 2 ? 'armored' : 'runner', { x: 1860 + index * 70, y: 680 + index * 80 });
   }
@@ -817,9 +880,10 @@ class MissionScene extends Phaser.Scene {
       ammo: { pistol: Infinity, rifle: Infinity, shotgun: 0, sniper: 0, flamethrower: 0, rocket: 0, disintegrator: 0, minigun: 0 },
     };
     const timer = this.time.addEvent({ delay: Math.max(200, 440 - tier * 55), loop: true, callback: () => {
-      if (this.time.now >= expires) { timer.remove(); turret.destroy(); return; }
-      const fake = { ...player, body: turret, fireReadyAt: 0, inventory: turretInventory, currentSlot: 0 } as PlayerRuntime;
-      this.fire(fake, this.time.now);
+      if (this.missionTime >= expires) { timer.remove(); turret.destroy(); return; }
+      const turretOperator: PlayerRuntime = { ...player, body: turret, fireReadyAt: 0, inventory: turretInventory, currentSlot: 0, kills: 0 };
+      this.fire(turretOperator, this.missionTime);
+      player.kills += turretOperator.kills;
     } });
     this.radio('HEAVY: TURRET DEPLOYED', 1300);
   }
@@ -831,14 +895,14 @@ class MissionScene extends Phaser.Scene {
     player.body.setAlpha(0.56);
     this.time.delayedCall(80, () => {
       if (!player.downed) {
-        const isCamouflaged = player.specialist === 'scout' && this.time.now < player.camouflagedUntil;
+        const isCamouflaged = player.specialist === 'scout' && this.missionTime < player.camouflagedUntil;
         player.body.setAlpha(isCamouflaged ? 0.36 : 1);
       }
     });
     if (player.hp <= 0) {
       player.hp = 0;
       player.downed = true;
-      player.downedAt = this.time.now;
+      player.downedAt = this.missionTime;
       this.radio(`P${player.id + 1} DOWN — teammate revive required`, 2600);
     }
   }
@@ -911,12 +975,12 @@ class MissionScene extends Phaser.Scene {
   }
 
   private radio(message: string, duration: number) {
-    if (!this.props.save.settings.subtitles) return;
+    if (!this.settings.subtitles) return;
     this.radioText.setText(message).setVisible(true);
-    this.subtitleUntil = this.time.now + duration;
+    this.subtitleUntil = this.missionTime + duration;
   }
 
-  private playTone(frequency: number, duration: number, intensity: number, type: OscillatorType, channelVolume = this.props.save.settings.soundVolume) {
+  private playTone(frequency: number, duration: number, intensity: number, type: OscillatorType, channelVolume = this.settings.soundVolume) {
     if (channelVolume <= 0 || typeof window === 'undefined') return;
     try {
       this.audio ??= new AudioContext();
@@ -942,10 +1006,10 @@ class MissionScene extends Phaser.Scene {
   }
 
   private updateAdaptiveAudio(time: number) {
-    if (this.props.save.settings.musicVolume <= 0 || time < this.musicReadyAt || typeof window === 'undefined') return;
+    if (this.settings.musicVolume <= 0 || time < this.musicReadyAt || typeof window === 'undefined') return;
     const pressure = this.boss ? 3 : this.enemies.filter((enemy) => !enemy.dead).length > 30 ? 2 : 1;
     this.musicReadyAt = time + (pressure === 3 ? 520 : pressure === 2 ? 790 : 1280);
-    this.playTone(pressure === 3 ? 74 : pressure === 2 ? 92 : 110, 0.16, 0.045, 'sine', this.props.save.settings.musicVolume);
+    this.playTone(pressure === 3 ? 74 : pressure === 2 ? 92 : 110, 0.16, 0.045, 'sine', this.settings.musicVolume);
   }
 
   private finish(won: boolean) {
@@ -967,6 +1031,7 @@ class MissionScene extends Phaser.Scene {
 export interface MissionGameController {
   destroy: () => void;
   togglePause: (force?: boolean) => void;
+  updateSettings: (settings: GameSettings) => void;
 }
 
 export function createMissionGame(host: HTMLElement, props: GameCanvasProps): MissionGameController {
@@ -983,5 +1048,6 @@ export function createMissionGame(host: HTMLElement, props: GameCanvasProps): Mi
   return {
     destroy: () => game.destroy(true),
     togglePause: (force?: boolean) => scene.togglePause(force),
+    updateSettings: (settings) => scene.updateSettings(settings),
   };
 }

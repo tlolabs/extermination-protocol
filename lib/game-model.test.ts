@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MISSION_ORDER, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked,
   migrateSave, missionSeed, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, recordCheckpoint,
-  resetSave, selectAutoTarget, selectNestSites, unlockDisintegrator, unlockMinigun, upgradeCost,
+  resetSave, restoreInventory, selectAutoTarget, selectNestSites, toggleWeaponLoadout, unlockDisintegrator, unlockMinigun, upgradeCost,
 } from './game-model';
 
 describe('game model', () => {
@@ -84,7 +84,36 @@ describe('game model', () => {
     const migrated = migrateSave({ ...save, missionSeeds: undefined, completedMissions: undefined, checkpoint: { seed: 33, destroyedNests: 2, teamPoints: 14, health: [90, 80], inventories: save.inventories } });
     expect(migrated.checkpoint?.missionId).toBe('dead-harvest');
     expect(migrated.checkpoint?.completedObjectives).toBe(2);
+    expect(migrated.missionSeeds['dead-harvest']).toBe(migrated.checkpoint?.seed);
+    expect(migrated.missionSeeds['broken-convoy']).toBe(missionSeed(33, 'broken-convoy'));
     expect(migrated.inventories[0].ammo.minigun).toBe(0);
+  });
+
+  it('reconciles a previously migrated legacy save with its checkpoint seed', () => {
+    const save = { ...createDefaultSave(33), missionSeeds: createDefaultSave(9001).missionSeeds };
+    const checkpoint = { seed: 33, destroyedNests: 2, teamPoints: 14, health: [90, 80], inventories: save.inventories };
+    expect(save.missionSeeds['dead-harvest']).not.toBe(checkpoint.seed);
+
+    const migrated = migrateSave({ ...save, checkpoint });
+    expect(migrated.missionSeeds['dead-harvest']).toBe(checkpoint.seed);
+    expect(migrated.missionSeeds['broken-convoy']).toBe(save.missionSeeds['broken-convoy']);
+    expect(migrated.checkpoint?.completedObjectives).toBe(2);
+    expect(migrateSave(migrated)).toEqual(migrated);
+  });
+
+  it('restores the exact completed sites and ignores sites outside the mission layout', () => {
+    const save = createDefaultSave(42);
+    const seed = save.missionSeeds['dead-harvest'];
+    const site = selectNestSites(seed)[2];
+    const stored = recordCheckpoint(save, {
+      missionId: 'dead-harvest', seed, completedObjectives: 3, completedSites: [site, 100, site],
+      teamPoints: 10, health: [90, 80], inventories: save.inventories,
+    });
+
+    const resumed = migrateSave(JSON.parse(JSON.stringify(stored)));
+    expect(resumed.checkpoint?.completedSites).toEqual([site]);
+    expect(resumed.checkpoint?.completedObjectives).toBe(1);
+    expect(resumed.checkpoint?.destroyedNests).toBe(1);
   });
 
   it('sanitizes corrupted, NaN, and negative values during save migration', () => {
@@ -115,7 +144,84 @@ describe('game model', () => {
     expect(cleaned.inventories[0].ammo.pistol).toBe(999);
   });
 
-  it('clears checkpoint and resets save cleanly while optionally preserving keybindings', () => {
+  it('repairs malformed saved bindings and keeps well-formed custom values', () => {
+    const save = createDefaultSave(44);
+    const migrated = migrateSave({
+      ...save,
+      settings: { bindings: { p1Fire: null, p1Revive: ' ', p2Up: 38, p2Fire: ' f ' } },
+    });
+
+    expect(migrated.settings.bindings).toEqual({ ...save.settings.bindings, p2Fire: 'F' });
+  });
+
+  it('normalizes saved upgrade tiers before they can affect purchases or combat', () => {
+    const save = createDefaultSave(45);
+    const migrated = migrateSave({
+      ...save,
+      points: 100,
+      upgrades: {
+        health: '1', speed: 1.7, armor: -4, revive: NaN, turret: 99, camouflage: 2,
+        weapons: { rifle: '0', shotgun: 2, minigun: Infinity },
+      },
+    });
+
+    expect(migrated.upgrades).toEqual({
+      ...save.upgrades, speed: 1, turret: 3, camouflage: 2, weapons: { ...save.upgrades.weapons, shotgun: 2 },
+    });
+    const armor = purchaseUpgrade(migrated, 'armor');
+    const rifle = purchaseWeaponUpgrade(migrated, 'rifle');
+    expect([armor.points, armor.upgrades.armor]).toEqual([75, 1]);
+    expect([rifle.points, rifle.upgrades.weapons.rifle]).toEqual([75, 1]);
+  });
+
+  it('repairs invalid checkpoint inventories without discarding campaign progress', () => {
+    const save = createDefaultSave(55);
+    const migrated = migrateSave({
+      ...save,
+      points: 42,
+      completedMissions: ['dead-harvest', 'constructor', 'dead-harvest'],
+      inventories: { broken: true },
+      checkpoint: {
+        seed: save.missionSeeds['dead-harvest'], completedObjectives: 1,
+        inventories: [{ unlocked: ['rifle', 'toString'], loadout: ['shotgun', 'rifle', 'rifle'], ammo: { rifle: 0 } }],
+      },
+    });
+
+    expect(migrated.points).toBe(42);
+    expect(migrated.completedMissions).toEqual(['dead-harvest']);
+    expect(migrated.inventories).toEqual(save.inventories);
+    expect(migrated.checkpoint?.inventories[0]).toMatchObject({
+      unlocked: ['pistol', 'rifle'], loadout: ['rifle'], ammo: { rifle: 0 },
+    });
+    expect(migrated.checkpoint?.inventories[1]).toEqual(save.inventories[1]);
+  });
+
+  it('applies armory changes to a resumed loadout while keeping checkpoint ammunition', () => {
+    const save = createDefaultSave(63);
+    save.inventories[0].unlocked.push('shotgun', 'sniper', 'rocket');
+    save.inventories[0].loadout.push('shotgun', 'sniper');
+    const checkpointInventories = structuredClone(save.inventories);
+    checkpointInventories[0].unlocked = ['pistol', 'rifle', 'flamethrower'];
+    checkpointInventories[0].loadout = ['pistol', 'flamethrower'];
+    checkpointInventories[0].ammo.rifle = 7;
+    const withCheckpoint = recordCheckpoint(save, {
+      missionId: 'dead-harvest', seed: save.missionSeeds['dead-harvest'], completedObjectives: 1,
+      teamPoints: 4, health: [80, 80], inventories: checkpointInventories,
+    });
+
+    const equipped = toggleWeaponLoadout(withCheckpoint, 0, 'rocket');
+    const loadout = ['rifle', 'shotgun', 'sniper', 'rocket'];
+    expect(equipped.inventories[0].loadout).toEqual(loadout);
+    expect(equipped.checkpoint?.inventories[0].loadout).toEqual(loadout);
+    const authorized = unlockDisintegrator(equipped);
+    const resumed = restoreInventory(authorized.inventories[0], authorized.checkpoint?.inventories[0]);
+    expect(resumed.unlocked).toContain('flamethrower');
+    expect(resumed.unlocked).toContain('disintegrator');
+    expect(resumed.ammo.rifle).toBe(7);
+    expect(resumed.ammo.disintegrator).toBe(4);
+  });
+
+  it('clears checkpoint and resets progress while optionally preserving settings', () => {
     const save = createDefaultSave(55);
     const withCp = recordCheckpoint(save, {
       seed: 55, missionId: 'dead-harvest', completedObjectives: 1, teamPoints: 10,
@@ -125,13 +231,15 @@ describe('game model', () => {
     const cleared = clearCheckpoint(withCp);
     expect(cleared.checkpoint).toBeNull();
 
-    const customized = { ...save, settings: { ...save.settings, bindings: { ...save.settings.bindings, p1Fire: 'ENTER' } } };
+    const customized = { ...save, settings: { ...save.settings, flashes: false, bindings: { ...save.settings.bindings, p1Fire: 'ENTER' } } };
     const resetPreserved = resetSave(true, customized);
-    expect(resetPreserved.settings.bindings.p1Fire).toBe('ENTER');
+    expect(resetPreserved.settings).toEqual(customized.settings);
+    expect(resetPreserved.settings.bindings).not.toBe(customized.settings.bindings);
     expect(resetPreserved.points).toBe(0);
 
     const resetFresh = resetSave(false, customized);
     expect(resetFresh.settings.bindings.p1Fire).toBe('SPACE');
+    expect(resetFresh.settings.flashes).toBe(true);
   });
 
   it('maps keyboard codes to Phaser-compatible key names including digit rows and special keys', () => {

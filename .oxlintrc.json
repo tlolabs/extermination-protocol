@@ -7,8 +7,7 @@
     "oxc",
     "react",
     "import",
-    "jsx-a11y",
-    "nextjs"
+    "jsx-a11y"
   ],
   "categories": {
     "correctness": "error"
@@ -22,16 +21,7 @@
     "typeAware": true,
     "typeCheck": true
   },
-  "ignorePatterns": [
-    ".next/**",
-    ".vinext/**",
-    "out/**",
-    "build/**",
-    "dist/**",
-    "dist-dreamhost/**",
-    "coverage/**",
-    "next-env.d.ts"
-  ],
+  "ignorePatterns": ["dist/**", "coverage/**"],
   "rules": {
     "no-array-constructor": "error",
     "no-var": "error",
@@ -42,7 +32,6 @@
     "react/display-name": "error",
     "react/jsx-no-comment-textnodes": "error",
     "react/no-unescaped-entities": "error",
-    "react/react-compiler": "error",
     "react/require-render-return": "error",
     "react/rules-of-hooks": "error",
     "typescript/ban-ts-comment": "error",

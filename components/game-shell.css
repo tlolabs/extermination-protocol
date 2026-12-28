@@ -1,4 +1,5 @@
-.command-screen { --amber:#ffad32; --amber-soft:#ffd28a; --toxic:#55e5d0; --line:rgba(232,238,215,.18); --muted:#a2aa9d; position:fixed; inset:0; min-height:580px; overflow:hidden; background:#070b0a; color:#f1f2e9; }
+.command-screen,.mission-shell { --amber:#ffad32; --amber-soft:#ffd28a; --toxic:#55e5d0; --line:rgba(232,238,215,.18); --muted:#a2aa9d; color:#f1f2e9; }
+.command-screen { position:fixed; inset:0; min-height:580px; overflow:hidden; background:#070b0a; }
 .command-screen * { box-sizing:border-box; }
 .command-screen button { font:inherit; }
 .command-art { position:absolute; inset:0; background:url('/game-assets/countryside-command-art.png') center/cover no-repeat; filter:saturate(.78) contrast(1.06); }
@@ -147,7 +148,8 @@
 .field-exit { position:absolute; z-index:4; right:22px; bottom:20px; display:flex; align-items:center; gap:5px; padding:8px 10px; border:1px solid rgba(255,255,255,.18); color:#c1c7be; background:rgba(5,10,8,.72); cursor:pointer; text-transform:uppercase; font:700 calc(.66rem * var(--ui-scale)) var(--font-geist-mono),monospace; }
 .control-legend { position:absolute; z-index:3; left:50%; bottom:18px; transform:translateX(-50%); display:flex; gap:12px; padding:7px 10px; color:#b3bbb1; background:rgba(5,10,8,.76); font:600 calc(.65rem * var(--ui-scale)) var(--font-geist-mono),monospace; white-space:nowrap; pointer-events:none; }
 
-.pause-overlay { position:fixed; inset:0; z-index:20; display:grid; place-items:center; padding:20px; background:rgba(4,8,7,.84); backdrop-filter:blur(12px); }
+.pause-overlay { position:fixed; inset:0; width:100%; height:100%; max-width:none; max-height:none; margin:0; border:0; place-items:center; padding:20px; color:inherit; background:rgba(4,8,7,.84); backdrop-filter:blur(12px); }
+.pause-overlay[open] { display:grid; }
 .pause-card { width:min(520px,100%); max-height:calc(100vh - 40px); overflow-y:auto; padding:30px; border:1px solid rgba(255,173,50,.45); background:rgba(8,14,12,.97); box-shadow:0 30px 90px rgba(0,0,0,.7); clip-path:polygon(0 0,calc(100% - 20px) 0,100% 20px,100% 100%,0 100%); }
 .pause-card h2 { margin:6px 0 10px; font-size:2.2rem; letter-spacing:-.04em; text-transform:uppercase; }
 .pause-actions { display:grid; gap:10px; margin:22px 0 8px; }
