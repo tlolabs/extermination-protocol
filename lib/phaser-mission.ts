@@ -1,8 +1,10 @@
 import * as Phaser from 'phaser';
+import type { FieldInput, OperatorInput } from './controls';
+import { fieldZoom, hudLayout } from './viewport';
 import type { GameCanvasProps, MissionOutcome } from '@/components/game-canvas';
 import {
-  DEFAULT_BINDINGS, ENEMIES, MISSIONS, WEAPONS, recordCheckpoint, restoreInventory, selectAutoTarget, selectNestSites,
-  type EnemyId, type GameSettings, type InventoryState, type KeyBindings, type MissionDefinition, type SaveGameV1, type SpecialistId, type WeaponId,
+  ENEMIES, MISSIONS, WEAPONS, collectWeapon, usableSlot, recordCheckpoint, restoreInventory, selectAutoTarget, selectNestSites,
+  type EnemyId, type GameSettings, type InventoryState, type MissionDefinition, type SaveGameV1, type SpecialistId, type WeaponId,
 } from './game-model';
 
 interface PlayerRuntime {
@@ -106,8 +108,8 @@ class MissionScene extends Phaser.Scene {
   private pickups: PickupRuntime[] = [];
   private hazards: HazardRuntime[] = [];
   private boss: BossRuntime | null = null;
-  private keys!: Record<keyof KeyBindings | `slot${1 | 2}${1 | 2 | 3 | 4}`, Phaser.Input.Keyboard.Key>;
-  private enterKeysDown = new Set<string>();
+  private controls: FieldInput;
+  private frame: OperatorInput[] = [];
   private score = 0;
   private destroyedNests = 0;
   private completedSites = new Set<number>();
@@ -120,6 +122,8 @@ class MissionScene extends Phaser.Scene {
   private pausedGame = false;
   private missionTime = 0;
   private lastSpawnAt = 0;
+  private hud!: Phaser.GameObjects.Container;
+  private layout!: ReturnType<typeof hudLayout>;
   private statusText!: Phaser.GameObjects.Text;
   private objectiveText!: Phaser.GameObjects.Text;
   private radioText!: Phaser.GameObjects.Text;
@@ -130,9 +134,11 @@ class MissionScene extends Phaser.Scene {
   private audio: AudioContext | null = null;
   private musicReadyAt = 0;
 
-  constructor(props: GameCanvasProps) {
+  constructor(props: GameCanvasProps, controls: FieldInput) {
     super('mission');
     this.props = props;
+    this.controls = controls;
+    this.pausedGame = props.paused;
     this.currentSave = structuredClone(props.save);
     this.settings = props.save.settings;
     this.mission = MISSIONS[props.missionId];
@@ -151,8 +157,9 @@ class MissionScene extends Phaser.Scene {
     this.cameras.main.setBackgroundColor('#121a16').setBounds(0, 0, WORLD_W, WORLD_H);
     this.drawWorld();
     this.createPlayers();
+    this.updateCamera(1);
+
     this.createHud();
-    this.createInputs();
     this.createNests();
     this.spawnOpeningForce();
     const opening = this.mission.objectiveKind === 'nests'
@@ -166,25 +173,23 @@ class MissionScene extends Phaser.Scene {
       if (!this.pausedGame) this.missionTime += delta;
     };
     this.events.on(Phaser.Scenes.Events.PRE_UPDATE, advanceMissionTime);
-    // Phaser assigns both Enter keys the same numeric key code.
-    const updateEnterKeys = (event: KeyboardEvent) => {
-      if (event.code !== 'Enter' && event.code !== 'NumpadEnter') return;
-      if (event.type === 'keyup') {
-        this.enterKeysDown.delete(event.code);
-      } else if (!this.pausedGame && !event.defaultPrevented &&
-        !(event.target instanceof HTMLElement && event.target.closest('button, input, select, textarea, a[href], [contenteditable]'))) {
-        this.enterKeysDown.add(event.code);
-      }
+    // Mobile audio contexts need a user gesture. Avoid queueing sounds while
+    // autoplay is suspended and resume interrupted contexts on the next input.
+    const enableAudio = () => {
+      if (this.pausedGame || typeof AudioContext === 'undefined' ||
+          (!this.settings.soundVolume && !this.settings.musicVolume)) return;
+      try {
+        this.audio ??= new AudioContext();
+        if (this.audio.state === 'suspended') void this.audio.resume().catch(() => {});
+      } catch { /* Continue silently if audio is unavailable. */ }
     };
-    const resetEnterKeys = () => this.enterKeysDown.clear();
-    window.addEventListener('keydown', updateEnterKeys);
-    window.addEventListener('keyup', updateEnterKeys);
-    window.addEventListener('blur', resetEnterKeys);
+    window.addEventListener('pointerdown', enableAudio);
+    window.addEventListener('keydown', enableAudio);
     const cleanup = () => {
+      window.removeEventListener('pointerdown', enableAudio);
+      window.removeEventListener('keydown', enableAudio);
       this.events.off(Phaser.Scenes.Events.PRE_UPDATE, advanceMissionTime);
-      window.removeEventListener('keydown', updateEnterKeys);
-      window.removeEventListener('keyup', updateEnterKeys);
-      window.removeEventListener('blur', resetEnterKeys);
+      this.scale.off(Phaser.Scale.Events.RESIZE, this.layoutHud);
       void this.audio?.close();
       this.audio = null;
     };
@@ -249,6 +254,7 @@ class MissionScene extends Phaser.Scene {
     const completedSites = checkpoint?.completedSites ?? choices.slice(0, checkpointCount);
     this.completedSites = new Set(choices.filter((site) => completedSites.includes(site)));
     this.destroyedNests = this.completedSites.size;
+    this.wave = this.destroyedNests;
     choices.forEach((site, index) => {
       if (this.completedSites.has(site)) return;
       const [x, y] = NEST_SITES[site];
@@ -289,20 +295,18 @@ class MissionScene extends Phaser.Scene {
     const paused = force ?? !this.pausedGame;
     if (paused === this.pausedGame) return;
     this.pausedGame = paused;
-    if (this.keys) this.applyPauseState();
+    if (this.radioText) this.applyPauseState();
   }
 
   private applyPauseState() {
     this.time.paused = this.pausedGame;
-    this.enterKeysDown.clear();
+    this.controls.clear();
     if (this.pausedGame) {
       this.tweens.pauseAll();
-      this.input.keyboard?.disableGlobalCapture().resetKeys();
     } else {
       // Discard paused wall time before the manager advances its tweens again.
       this.tweens.getDelta(true);
       this.tweens.resumeAll();
-      this.input.keyboard?.enableGlobalCapture().resetKeys();
     }
     this.radio(this.pausedGame ? 'PAUSED — Press ESC to return to the field' : 'COMMAND: Operation resumed.', 1800);
   }
@@ -310,47 +314,43 @@ class MissionScene extends Phaser.Scene {
   public updateSettings(settings: GameSettings) {
     const previous = this.settings;
     this.settings = settings;
-    if (!this.keys) return;
-    if (previous.bindings !== settings.bindings) {
-      this.input.keyboard?.removeAllKeys(true, true);
-      this.createInputs();
-      if (this.pausedGame) this.input.keyboard?.disableGlobalCapture();
-    }
+    if (!this.radioText) return;
+    if (previous.uiScale !== settings.uiScale) this.layoutHud();
     if (previous.flashes && !settings.flashes) this.cameras.main.flashEffect.reset();
     if (previous.screenShake && !settings.screenShake) this.cameras.main.shakeEffect.reset();
     if (!settings.subtitles) this.radioText.setVisible(false);
   }
 
-  private createInputs() {
-    const keyboard = this.input.keyboard!;
-    const keyCodes: Readonly<Record<string, number>> = Phaser.Input.Keyboard.KeyCodes;
-    const bindings = Object.fromEntries(Object.entries(DEFAULT_BINDINGS).map(([action, fallback]) => {
-      const binding = this.settings.bindings[action as keyof KeyBindings];
-      const key = binding === 'NUMPAD_ENTER' ? 'ENTER' : binding;
-      return [action, Object.hasOwn(keyCodes, key) ? key : fallback === 'NUMPAD_ENTER' ? 'ENTER' : fallback];
-    }));
-    this.keys = keyboard.addKeys({
-      ...bindings,
-      slot11: 'ONE', slot12: 'TWO', slot13: 'THREE', slot14: 'FOUR',
-      slot21: 'NUMPAD_FOUR', slot22: 'NUMPAD_FIVE', slot23: 'NUMPAD_SIX', slot24: 'NUMPAD_SEVEN',
-    }) as typeof this.keys;
-    keyboard.removeCapture(Phaser.Input.Keyboard.KeyCodes.ENTER);
-  }
-
-  private keyPressed(action: keyof KeyBindings) {
-    const key = this.keys[action];
-    if (key.keyCode !== Phaser.Input.Keyboard.KeyCodes.ENTER) return key.isDown;
-    return this.enterKeysDown.has(this.settings.bindings[action] === 'ENTER' ? 'Enter' : 'NumpadEnter');
-  }
-
   private createHud() {
     const hudStyle: Phaser.Types.GameObjects.Text.TextStyle = { fontFamily: 'monospace', fontSize: '15px', color: '#f3f0df', stroke: '#07100d', strokeThickness: 4 };
-    this.statusText = this.add.text(28, 24, '', { ...hudStyle, fontSize: '22px', fontStyle: 'bold' }).setScrollFactor(0).setDepth(10000);
-    this.objectiveText = this.add.text(28, 57, '', { ...hudStyle, color: '#ffd28a' }).setScrollFactor(0).setDepth(10000);
-    this.playerHud = this.add.text(28, 88, '', { ...hudStyle, fontSize: '13px' }).setScrollFactor(0).setDepth(10000);
-    this.bossHud = this.add.text(this.scale.width / 2, 28, '', { ...hudStyle, fontSize: '17px', color: '#ff735c', align: 'center' }).setOrigin(0.5, 0).setScrollFactor(0).setDepth(10000);
-    this.radioText = this.add.text(this.scale.width / 2, this.scale.height - 44, '', { ...hudStyle, backgroundColor: '#07100ddd', padding: { x: 15, y: 9 }, align: 'center' }).setOrigin(0.5, 1).setScrollFactor(0).setDepth(10000);
-    this.minimap = this.add.graphics().setScrollFactor(0).setDepth(10000);
+    this.statusText = this.add.text(0, 0, '', { ...hudStyle, fontStyle: 'bold' });
+    this.objectiveText = this.add.text(0, 0, '', { ...hudStyle, color: '#ffd28a' });
+    this.playerHud = this.add.text(0, 0, '', { ...hudStyle, fontSize: '13px' });
+    this.bossHud = this.add.text(0, 0, '', { ...hudStyle, color: '#ff735c' });
+    this.radioText = this.add.text(0, 0, '', {
+      ...hudStyle, backgroundColor: '#07100d', padding: { x: 12, y: 6 }, align: 'center',
+    }).setOrigin(0.5, 1);
+    this.minimap = this.add.graphics();
+    this.hud = this.add.container(0, 0, [
+      this.statusText, this.objectiveText, this.playerHud, this.bossHud, this.radioText, this.minimap,
+    ]).setScrollFactor(0).setDepth(10000);
+    this.layoutHud();
+    this.scale.on(Phaser.Scale.Events.RESIZE, this.layoutHud);
+  }
+
+  private layoutHud = () => {
+    const touch = window.matchMedia?.('(any-pointer: coarse)').matches ?? false;
+    const layout = hudLayout(Math.max(1, this.scale.width), Math.max(1, this.scale.height), this.settings.uiScale, touch);
+    this.layout = layout;
+    const { compact, margin, mapScale, mapX, bossX, bossY, radioX, radioY, radioWidth } = layout;
+    this.statusText.setPosition(margin, margin).setFontSize(compact ? 16 : 22);
+    this.objectiveText.setPosition(margin, compact ? 33 : 57).setFontSize(compact ? 13 : 15);
+    this.playerHud.setPosition(margin, compact ? 54 : 88);
+    this.bossHud.setPosition(bossX, bossY).setOrigin(compact ? 0 : 0.5, 0)
+      .setAlign(compact ? 'left' : 'center').setFontSize(compact ? 13 : 17);
+    this.minimap.setPosition(mapX, margin).setScale(mapScale);
+    this.radioText.setPosition(radioX, radioY).setFontSize(compact ? 13 : 15)
+      .setWordWrapWidth(Math.max(120, radioWidth), true);
   }
 
   private spawnOpeningForce() {
@@ -370,7 +370,8 @@ class MissionScene extends Phaser.Scene {
 
   private spawnEnemy(type: EnemyId, at?: { x: number; y: number }) {
     const def = ENEMIES[type];
-    const nest = this.nests[Math.floor(this.random() * Math.max(1, this.nests.length))];
+    const active = this.nests.filter((nest) => !nest.dead);
+    const nest = active[Math.floor(this.random() * active.length)];
     const x = at?.x ?? Phaser.Math.Clamp((nest?.body.x ?? 1200) + (this.random() - 0.5) * 420, 90, WORLD_W - 90);
     const y = at?.y ?? Phaser.Math.Clamp((nest?.body.y ?? 500) + (this.random() - 0.5) * 320, 120, WORLD_H - 90);
     const body = makeUnit(this, x, y, def.color, def.radius, def.ranged ? 0x62f2d3 : 0xb2a66c);
@@ -415,13 +416,14 @@ class MissionScene extends Phaser.Scene {
     const time = this.missionTime;
     if (this.ended || this.pausedGame) { this.updateHud(time); return; }
     const seconds = Math.min(delta / 1000, 0.04);
+    this.frame = this.controls.read(this.settings.bindings);
     this.updatePlayers(time, seconds);
     this.updateEnemies(time, seconds);
     this.updateMissionObjectives(time, seconds);
     this.updateBoss(time, seconds);
     this.updateHazards(time);
     this.updatePickups();
-    this.updateCamera(time, seconds);
+    this.updateCamera(seconds);
     this.updateHud(time);
     this.updateAdaptiveAudio(time);
     if (!this.boss && this.destroyedNests < this.mission.objectiveCount && time - this.lastSpawnAt > 5200 && this.enemies.filter((e) => !e.dead).length < 52) {
@@ -444,7 +446,7 @@ class MissionScene extends Phaser.Scene {
       let active = nearby.length > 0;
       if (this.mission.objectiveKind === 'reactors') {
         const guardsClose = this.enemies.some((enemy) => !enemy.dead && Phaser.Math.Distance.Between(enemy.body.x, enemy.body.y, objective.body.x, objective.body.y) < 175);
-        active = !guardsClose && nearby.some((player) => this.props.players === 1 && player.id === 1 ? true : this.interactPressed(player));
+        active = !guardsClose && nearby.some((player) => this.props.players === 1 && player.id === 1 ? true : this.frame[player.id].interact);
       }
       objective.progress = Phaser.Math.Clamp(objective.progress + (active ? seconds * 24 : -seconds * 5), 0, 100);
       objective.body.setScale(1 + objective.progress / 850);
@@ -463,28 +465,20 @@ class MissionScene extends Phaser.Scene {
       if (controlled) this.controlPlayer(player, time, seconds);
       else this.controlCompanion(player, time, seconds);
       player.body.setDepth(player.body.y);
-      player.marker.clear().lineStyle(2, player.specialist === 'heavy' ? 0xffb347 : 0x55e5d0, 0.9).strokeCircle(player.body.x, player.body.y + 8, 29);
+      player.marker.clear().lineStyle(2, index === 0 ? 0xffb347 : 0x55e5d0, 0.9);
+      if (this.settings.colorSafe && index === 1) player.marker.strokeRect(player.body.x - 25, player.body.y - 17, 50, 50);
+      else player.marker.strokeCircle(player.body.x, player.body.y + 8, 29);
       const teammate = this.players[1 - index];
       if (teammate?.downed && Phaser.Math.Distance.Between(player.body.x, player.body.y, teammate.body.x, teammate.body.y) < 64) {
-        const wantsRevive = controlled ? this.interactPressed(player) : true;
+        const wantsRevive = controlled ? this.frame[player.id].interact : true;
         if (wantsRevive && time - teammate.downedAt > Math.max(900, 1800 - (this.props.save.upgrades.revive ?? 0) * 300)) this.revive(player, teammate);
       }
     });
   }
 
-  private movement(player: PlayerRuntime) {
-    const gamepad = this.input.gamepad?.gamepads[player.id];
-    if (gamepad?.connected) {
-      const deadzone = 0.15;
-      const mag = Math.hypot(gamepad.leftStick.x, gamepad.leftStick.y);
-      if (mag > deadzone) return { x: gamepad.leftStick.x, y: gamepad.leftStick.y };
-    }
-    if (player.id === 0) return { x: Number(this.keyPressed('p1Right')) - Number(this.keyPressed('p1Left')), y: Number(this.keyPressed('p1Down')) - Number(this.keyPressed('p1Up')) };
-    return { x: Number(this.keyPressed('p2Right')) - Number(this.keyPressed('p2Left')), y: Number(this.keyPressed('p2Down')) - Number(this.keyPressed('p2Up')) };
-  }
-
   private controlPlayer(player: PlayerRuntime, time: number, seconds: number) {
-    const move = new Phaser.Math.Vector2(this.movement(player));
+    const input = this.frame[player.id];
+    const move = new Phaser.Math.Vector2(input.x, input.y);
     if (move.lengthSq() > 1) move.normalize();
     const speedTier = this.props.save.upgrades.speed ?? 0;
     const speed = (player.specialist === 'scout' ? 205 : 177) * (1 + speedTier * 0.05);
@@ -493,9 +487,17 @@ class MissionScene extends Phaser.Scene {
     if (move.x !== 0) {
       player.body.setScale(move.x < 0 ? -1 : 1, 1);
     }
-    this.readSlots(player);
-    if (this.firePressed(player)) this.fire(player, time);
-    if (this.abilityPressed(player) && time >= player.abilityReadyAt) this.useAbility(player, time);
+    const { loadout } = player.inventory;
+    if (loadout[input.slot]) player.currentSlot = input.slot;
+    if (input.cycle) {
+      for (let i = 1; i <= loadout.length; i++) {
+        const slot = (player.currentSlot + i) % loadout.length;
+        if (usableSlot(player.inventory, slot) === slot) { player.currentSlot = slot; break; }
+      }
+    }
+    player.currentSlot = usableSlot(player.inventory, player.currentSlot);
+    if (input.fire) this.fire(player, time);
+    if (input.ability && time >= player.abilityReadyAt) this.useAbility(player, time);
   }
 
   private controlCompanion(player: PlayerRuntime, time: number, seconds: number) {
@@ -534,39 +536,11 @@ class MissionScene extends Phaser.Scene {
     player.body.x = Phaser.Math.Clamp(player.body.x, 45, WORLD_W - 45);
     player.body.y = Phaser.Math.Clamp(player.body.y, 75, WORLD_H - 45);
 
-    const currentWeapon = player.inventory.loadout[player.currentSlot] ?? 'pistol';
-    if (player.currentSlot < 0 || (currentWeapon !== 'pistol' && player.inventory.ammo[currentWeapon] <= 0)) {
-      // A missing slot uses the pistol until an equipped weapon has ammo again.
-      player.currentSlot = player.inventory.loadout.findIndex((weapon) => weapon === 'pistol' || player.inventory.ammo[weapon] > 0);
-    }
-
+    player.currentSlot = usableSlot(player.inventory, player.currentSlot);
     if (nearest && !isLeaderDown) this.fire(player, time);
     if (time >= player.abilityReadyAt && (this.enemies.filter((enemy) => !enemy.dead && Phaser.Math.Distance.Between(player.body.x, player.body.y, enemy.body.x, enemy.body.y) < 240).length >= 4 || this.boss)) {
       this.useAbility(player, time);
     }
-  }
-
-  private firePressed(player: PlayerRuntime) {
-    const pad = this.input.gamepad?.gamepads[player.id];
-    const mouseFire = player.id === 0 && Boolean(this.input.activePointer?.isDown);
-    return Boolean(pad?.buttons[0]?.pressed || this.keyPressed(player.id === 0 ? 'p1Fire' : 'p2Fire') || mouseFire);
-  }
-
-  private abilityPressed(player: PlayerRuntime) {
-    const pad = this.input.gamepad?.gamepads[player.id];
-    return Boolean(pad?.buttons[1]?.pressed || this.keyPressed(player.id === 0 ? 'p1Ability' : 'p2Ability'));
-  }
-
-  private interactPressed(player: PlayerRuntime) {
-    const pad = this.input.gamepad?.gamepads[player.id];
-    return Boolean(pad?.buttons[2]?.pressed || this.keyPressed(player.id === 0 ? 'p1Revive' : 'p2Revive'));
-  }
-
-  private readSlots(player: PlayerRuntime) {
-    const pad = this.input.gamepad?.gamepads[player.id];
-    const keyboardKeys = player.id === 0 ? [this.keys.slot11, this.keys.slot12, this.keys.slot13, this.keys.slot14] : [this.keys.slot21, this.keys.slot22, this.keys.slot23, this.keys.slot24];
-    keyboardKeys.forEach((key, index) => { if (Phaser.Input.Keyboard.JustDown(key) && player.inventory.loadout[index]) player.currentSlot = index; });
-    if (pad) [12, 15, 13, 14].forEach((button, index) => { if (pad.buttons[button]?.pressed && player.inventory.loadout[index]) player.currentSlot = index; });
   }
 
   private hostileCandidates(player: PlayerRuntime, range: number) {
@@ -670,7 +644,8 @@ class MissionScene extends Phaser.Scene {
   private dropLoot(x: number, y: number) {
     const roll = this.random();
     let kind: PickupRuntime['kind'] = roll < 0.32 ? 'medkit' : roll < 0.78 ? 'ammo' : 'weapon';
-    const locked = (Object.keys(WEAPONS) as WeaponId[]).filter((id) => !this.players.some((player) => player.inventory.unlocked.includes(id)) && id !== 'disintegrator' && id !== 'minigun');
+    const locked = (Object.keys(WEAPONS) as WeaponId[]).filter((id) =>
+      id !== 'disintegrator' && id !== 'minigun' && this.players.some((player) => !player.inventory.unlocked.includes(id)));
     if (kind === 'weapon' && locked.length === 0) kind = 'ammo';
     const weapon = kind === 'weapon' ? locked[Math.floor(this.random() * locked.length)] : undefined;
     const color = kind === 'medkit' ? 0xf6eee2 : kind === 'weapon' ? 0xffb347 : 0x55e5d0;
@@ -690,11 +665,10 @@ class MissionScene extends Phaser.Scene {
         collector.inventory.loadout.forEach((id) => { if (id !== 'pistol' && id !== 'disintegrator') collector.inventory.ammo[id] += Math.ceil(WEAPONS[id].magazine * 0.65); });
       }
       if (pickup.kind === 'weapon' && pickup.weapon) {
-        if (!collector.inventory.unlocked.includes(pickup.weapon)) collector.inventory.unlocked.push(pickup.weapon);
-        collector.inventory.ammo[pickup.weapon] += WEAPONS[pickup.weapon].magazine;
-        if (collector.inventory.loadout.length < 4) collector.inventory.loadout.push(pickup.weapon);
+        collectWeapon(collector.inventory, pickup.weapon);
         this.radio(`P${collector.id + 1} RECOVERED: ${WEAPONS[pickup.weapon].name}`, 2400);
       }
+      this.tweens.killTweensOf(pickup.body);
       pickup.body.destroy();
       return false;
     });
@@ -717,6 +691,7 @@ class MissionScene extends Phaser.Scene {
   private completeObjective(nest: NestRuntime) {
     if (nest.dead) return;
     nest.dead = true;
+    this.tweens.killTweensOf(nest.body.list);
     nest.bar.destroy();
     this.completedSites.add(nest.site);
     this.destroyedNests = this.completedSites.size;
@@ -931,47 +906,78 @@ class MissionScene extends Phaser.Scene {
     this.time.delayedCall(1800, () => this.finish(true));
   }
 
-  private updateCamera(_time: number, seconds = 0.016) {
+  private updateCamera(seconds: number) {
     const living = this.players.filter((player) => !player.downed);
-    const relevant = living.length ? living : this.players;
-    const middleX = relevant.reduce((sum, player) => sum + player.body.x, 0) / relevant.length;
-    const middleY = relevant.reduce((sum, player) => sum + player.body.y, 0) / relevant.length;
-    const separation = relevant.length > 1 ? Phaser.Math.Distance.Between(relevant[0].body.x, relevant[0].body.y, relevant[1].body.x, relevant[1].body.y) : 0;
-    const zoom = Phaser.Math.Clamp(1.04 - separation / 1300, 0.72, 1.03);
-    this.cameras.main.zoom = Phaser.Math.Linear(this.cameras.main.zoom, zoom, 0.04);
-    this.cameras.main.centerOn(Phaser.Math.Linear(this.cameras.main.midPoint.x, middleX, 0.09), Phaser.Math.Linear(this.cameras.main.midPoint.y, middleY, 0.09));
-    if (separation > 690 && relevant.length > 1) {
-      const leader = relevant[0], follower = relevant[1];
-      const angle = Phaser.Math.Angle.Between(follower.body.x, follower.body.y, leader.body.x, leader.body.y);
-      const tetherSpeed = 175 * seconds;
-      follower.body.x += Math.cos(angle) * tetherSpeed;
-      follower.body.y += Math.sin(angle) * tetherSpeed;
+    const first = (living[0] ?? this.players[0]).body;
+    const second = (living[1] ?? living[0] ?? this.players[1]).body;
+    const dx = second.x - first.x;
+    const dy = second.y - first.y;
+    const distance = Math.hypot(dx, dy);
+    if (distance > 690) {
+      // Two players running apart must stay on the same screen. Share the
+      // correction equally so the second player isn't dragged by the first.
+      const pull = (distance - 690) / (2 * distance);
+      first.x += dx * pull;
+      first.y += dy * pull;
+      second.x -= dx * pull;
+      second.y -= dy * pull;
     }
+    const camera = this.cameras.main;
+    if (camera.width <= 0 || camera.height <= 0) return;
+    const zoom = fieldZoom(camera.width, camera.height, dx, dy);
+    const approach = (rate: number) => 1 - Math.pow(1 - rate, seconds * 60);
+    camera.zoom = Phaser.Math.Linear(camera.zoom, zoom, approach(0.08));
+    camera.centerOn(
+      Phaser.Math.Linear(camera.midPoint.x, (first.x + second.x) / 2, approach(0.12)),
+      Phaser.Math.Linear(camera.midPoint.y, (first.y + second.y) / 2, approach(0.12)),
+    );
   }
 
   private updateHud(time: number) {
+    // A zero scroll factor cancels translation, but Phaser still zooms around
+    // the viewport center. Undo that transform for the entire overlay.
+    const { width, height, zoom } = this.cameras.main;
+    const { ui, compact } = this.layout;
+    this.hud.setPosition(width * (1 - 1 / zoom) / 2, height * (1 - 1 / zoom) / 2).setScale(ui / zoom);
     this.statusText.setText(`SCORE ${String(this.score).padStart(4, '0')}`);
-    const objectiveLabel = this.mission.objectiveKind === 'nests' ? 'NESTS NEUTRALIZED' : this.mission.objectiveKind === 'rescues' ? 'SURVIVORS SECURED' : 'REACTORS SHUT DOWN';
-    this.objectiveText.setText(this.boss ? `ELIMINATE ${this.mission.boss.name.toUpperCase()}` : `${objectiveLabel}  ${this.destroyedNests} / ${this.mission.objectiveCount}`);
+    const objectiveLabel = { nests: 'Nests neutralized', rescues: 'Survivors secured', reactors: 'Reactors shut down' }[this.mission.objectiveKind];
+    const label = compact ? objectiveLabel.split(' ')[0] : objectiveLabel;
+    const boss = this.boss;
+    const name = this.mission.boss.name.toUpperCase();
+    const percent = boss ? Math.max(0, Math.ceil(boss.hp / boss.maxHp * 100)) : 0;
+    this.objectiveText.setText(boss
+      ? boss.dead ? 'AREA SECURED' : compact ? `${name}  ${percent}%` : `ELIMINATE ${name}`
+      : `${label.toUpperCase()}  ${this.destroyedNests} / ${this.mission.objectiveCount}`);
     this.playerHud.setText(this.players.map((player) => {
       const weapon = player.inventory.loadout[player.currentSlot] ?? 'pistol';
       const ammo = weapon === 'pistol' ? '∞' : player.inventory.ammo[weapon];
       const ability = Math.max(0, Math.ceil((player.abilityReadyAt - time) / 1000));
+      if (player.downed) return `P${player.id + 1} DOWN · REVIVE`;
+      if (compact) return `P${player.id + 1} ${Math.ceil(player.hp)}HP  ${WEAPONS[weapon].shortName} ${ammo}  ${ability ? ability + 's' : 'READY'}`;
       return `P${player.id + 1} ${player.specialist.toUpperCase()}  HP ${Math.ceil(player.hp)}/${Math.ceil(player.maxHp)}  ${WEAPONS[weapon].shortName} ${ammo}  ABILITY ${ability || 'READY'}`;
     }).join('\n'));
-    this.bossHud.setText(this.boss && !this.boss.dead ? `${this.mission.boss.name.toUpperCase()}  ${Math.max(0, Math.ceil((this.boss.hp / this.boss.maxHp) * 100))}%\n${this.boss.hp / this.boss.maxHp <= this.mission.boss.phaseTwoAt ? `PHASE 2 · ${this.mission.boss.phaseTwoName.toUpperCase()}` : 'PHASE 1 · MINIGUN SWEEP'}` : '');
+    const phase = boss && boss.hp / boss.maxHp <= this.mission.boss.phaseTwoAt
+      ? `PHASE 2 · ${this.mission.boss.phaseTwoName.toUpperCase()}` : 'PHASE 1 · MINIGUN SWEEP';
+    this.bossHud.setText(boss && !boss.dead ? compact ? phase : `${name}  ${percent}%\n${phase}` : '');
     if (time > this.subtitleUntil) this.radioText.setText('').setVisible(false);
     this.drawMinimap();
   }
 
   private drawMinimap() {
-    const width = 154, height = 94, x = this.scale.width - width - 24, y = 24;
+    const width = 154, height = 94, x = 0, y = 0;
     this.minimap.clear().fillStyle(0x07100d, 0.82).fillRect(x, y, width, height).lineStyle(2, 0xffb347, 0.65).strokeRect(x, y, width, height);
     const dot = (wx: number, wy: number, color: number, radius: number) => this.minimap.fillStyle(color).fillCircle(x + (wx / WORLD_W) * width, y + (wy / WORLD_H) * height, radius);
-    this.nests.filter((nest) => !nest.dead).forEach((nest) => dot(nest.body.x, nest.body.y, 0x55e5d0, 4));
+    this.nests.filter((nest) => !nest.dead).forEach((nest) => {
+      if (this.settings.colorSafe) {
+        this.minimap.lineStyle(2, 0x55e5d0).strokeRect(nest.body.x / WORLD_W * width - 4, nest.body.y / WORLD_H * height - 4, 8, 8);
+      } else dot(nest.body.x, nest.body.y, 0x55e5d0, 4);
+    });
     this.enemies.filter((enemy) => !enemy.dead).slice(0, 60).forEach((enemy) => dot(enemy.body.x, enemy.body.y, 0xdf624b, 1.4));
     if (this.boss && !this.boss.dead) dot(this.boss.body.x, this.boss.body.y, 0xff483e, 5);
-    this.players.forEach((player, index) => dot(player.body.x, player.body.y, index ? 0x55e5d0 : 0xffb347, 3));
+    this.players.forEach(({ body, downed }, index) => {
+      dot(body.x, body.y, downed ? 0xff483e : index ? 0x55e5d0 : 0xffb347, 3);
+      if (downed) this.minimap.lineStyle(2, 0xffffff).strokeCircle(body.x / WORLD_W * width, body.y / WORLD_H * height, 6);
+    });
   }
 
   private radio(message: string, duration: number) {
@@ -981,10 +987,8 @@ class MissionScene extends Phaser.Scene {
   }
 
   private playTone(frequency: number, duration: number, intensity: number, type: OscillatorType, channelVolume = this.settings.soundVolume) {
-    if (channelVolume <= 0 || typeof window === 'undefined') return;
+    if (channelVolume <= 0 || this.audio?.state !== 'running') return;
     try {
-      this.audio ??= new AudioContext();
-      if (this.audio.state === 'suspended') void this.audio.resume();
       const oscillator = this.audio.createOscillator();
       const gain = this.audio.createGain();
       oscillator.type = type;
@@ -1034,14 +1038,18 @@ export interface MissionGameController {
   updateSettings: (settings: GameSettings) => void;
 }
 
-export function createMissionGame(host: HTMLElement, props: GameCanvasProps): MissionGameController {
-  const scene = new MissionScene(props);
+export function createMissionGame(host: HTMLElement, props: GameCanvasProps, controls: FieldInput): MissionGameController {
+  const scene = new MissionScene(props, controls);
   const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent: host,
     backgroundColor: '#111915',
     scale: { mode: Phaser.Scale.RESIZE, width: '100%', height: '100%' },
-    input: { gamepad: true },
+    // React handles the pointers and keyboard. Avoid a second set of global
+    // input listeners and a second AudioContext for every deployment.
+    input: { keyboard: false, touch: false, mouse: false },
+    audio: { noAudio: true },
+    autoFocus: false,
     render: { antialias: true, pixelArt: false },
     scene: [scene],
   });

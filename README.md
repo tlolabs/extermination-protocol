@@ -1,45 +1,55 @@
-# Extermination Protocol
+# Extermination Protocol v1.0.0
 
-A local-first 2.5D military zombie shooter built with Phaser, TypeScript, React, and Vite.
+This branch archives the Phaser edition of Extermination Protocol. Play the three-mission campaign solo with an AI partner or in local co-op. The game runs as a static site built with React, TypeScript, Phaser and Vite.
 
-## Run locally
+## Deploy the web release
 
-```bash
+1. Download **extermination-protocol-v1.0.0-web.zip** and its **.sha256** file from the [v1.0.0 release](https://github.com/tlolabs/extermination-protocol/releases/tag/v1.0.0).
+2. In the download directory, run `shasum -a 256 -c extermination-protocol-v1.0.0-web.zip.sha256`. Extract the ZIP after the check passes.
+3. Back up the existing site. Upload the extracted files to the DreamHost web directory for `zombiesv1.tlolabs.com` over SFTP. Keep the directory structure intact, with `index.html` at the web root. Upload assets before replacing the HTML.
+4. Check the HTTPS home page, start a mission and confirm that `/share-card.jpg` and `/apple-touch-icon.png` load without authentication.
+
+The ZIP contains the built game. It needs no server-side JavaScript or game engine installation. Use an HTTP server for local testing. Opening the HTML as a file can block module loading.
+
+Game assets use relative links for staging under a directory. The canonical URL and social previews point to `https://zombiesv1.tlolabs.com/`. The release includes a 1200 × 630 share card, a 180 × 180 Apple touch icon, SVG and PNG favicons, and web app icons. On iOS, use Safari’s **Add to Home Screen** to create a shortcut.
+
+## Build from source
+
+Use Node.js 22.13 or later on the 22.x LTS line, or a compatible newer LTS release.
+
+```sh
 npm ci
 npm run dev
 ```
 
-Open the local URL printed by the development server. Use `npm test`, `npm run lint`, `npm run typecheck`, and `npm run build` for verification.
+For a release build, run the following checks.
 
-## Deploy to DreamHost
-
-Build the static site:
-
-```bash
-npm run build
+```sh
+npm run typecheck
+npm run lint
+npm test
+npm run package:web
 ```
 
-Run `npm run preview` to check the production build locally. Upload **the contents of `dist/`** to the website directory assigned to your domain in DreamHost. Connect with SFTP on port 22 using the credentials shown under **Manage Websites → Content** in the DreamHost panel. After uploading, `index.html` should be directly inside a path such as `/home/username/example.com/`.
-
-The build expects to be served from the root of a domain or subdomain. If the site already contains files, back them up before replacing anything. Game saves remain local to each visitor's browser.
+`npm run package:web` builds `dist/`, checks the share metadata and icon dimensions, verifies the ZIP contents and writes the archive and SHA-256 file to `release/`. Use `npm run preview` to serve `dist/` locally. For a directory build alone, run `npm run build`.
 
 ## Controls
 
-- Player 1: WASD to move, Space to fire, Q for the specialist ability, E to revive, and 1–4 to select weapons.
-- Player 2: Arrow keys to move, Numpad 0 to fire, Numpad 1 for the ability, Numpad Enter to revive, and Numpad 4–7 to select weapons.
-- Gamepad: Left stick to move, A to fire, B for the ability, X to revive, and the D-pad to select weapons.
-- Escape pauses the mission.
+| Input | Move | Fire | Ability | Revive or interact | Weapons |
+| --- | --- | --- | --- | --- | --- |
+| Player 1 | WASD | Space or hold the mouse button | Q | E | 1–4 |
+| Player 2 | Arrow keys | Numpad 0 | Numpad 1 | Numpad Enter | Numpad 4–7 |
+| Gamepad | Left stick | A | B | X | D-pad |
+| Touch, player 1 | Drag the left stick | Fire | Ability | Use | Swap |
 
-Keyboard actions can be rebound from Tactical Settings. In solo mode, the second specialist follows, fights, revives, and uses abilities automatically.
+Use **Pause** or Escape to pause. Switching away pauses the mission. Change keyboard bindings in Tactical Settings. Assigning an occupied key swaps the two actions. A service pistol remains available when all equipped weapons run dry.
 
 ## Campaign
 
-The three-mission campaign unlocks in order:
+1. **Dead Harvest** — Destroy three infection nests and defeat the Harvester. Watch for toxic barrages.
+2. **Broken Convoy** — Hold three survivor positions and defeat the Warden. Avoid seismic charges.
+3. **Zero Hour** — Clear the guards, hold the interact control near each reactor and defeat Patient Zero. Watch for containment pulses and reinforcements.
 
-1. **Dead Harvest** — destroy three randomized countryside infection nests, survive their counterattack waves, and defeat the Harvester. Its second phase adds toxic barrages.
-2. **Broken Convoy** — hold three randomized city survivor positions, then defeat the Warden. Its second phase adds seismic charge fields.
-3. **Zero Hour** — clear and shut down three randomized laboratory reactor controls, then defeat Patient Zero. Its second phase adds containment pulses and reinforcements.
+The first countryside clear unlocks the VX Disintegrator. Repeat clears grant more energy cells. Completing Zero Hour unlocks the XM-8 minigun for replay.
 
-Every boss uses telegraphed sweeps from a visible eight-barrel minigun. The first countryside clear unlocks the VX Disintegrator; repeat clears award energy cells. Completing Zero Hour unlocks the XM-8 minigun for replay.
-
-Progress, upgrades, loadouts, checkpoints, settings, and statistics are stored in the browser. Type the classified code on the title screen to unlock the VX Disintegrator early.
+Campaign progress, upgrades, loadouts, a single field checkpoint, settings and statistics stay in local browser storage for the current site. A checkpoint is recorded after each objective. If storage is unavailable, the game warns you and keeps progress in memory for that session.

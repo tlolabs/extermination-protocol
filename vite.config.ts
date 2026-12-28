@@ -9,7 +9,7 @@ const isCodexSeatbeltSandbox = process.env.CODEX_SANDBOX === 'seatbelt';
 
 export default defineConfig({
   root: projectRoot,
-  base: '/',
+  base: './',
   css: { postcss: { plugins: [tailwindcss()] } },
   plugins: [react()],
   resolve: { alias: { '@': projectRoot } },
@@ -18,5 +18,6 @@ export default defineConfig({
     : undefined,
   build: {
     target: 'es2020',
+    license: { fileName: 'third-party-licenses.txt' },
   },
 });

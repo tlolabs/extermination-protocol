@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MISSION_ORDER, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked,
+  MISSION_ORDER, WEAPONS, collectWeapon, usableSlot, clearCheckpoint, createDefaultSave, isMissionUnlocked,
   migrateSave, missionSeed, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, recordCheckpoint,
   resetSave, restoreInventory, selectAutoTarget, selectNestSites, toggleWeaponLoadout, unlockDisintegrator, unlockMinigun, upgradeCost,
 } from './game-model';
@@ -255,3 +255,35 @@ describe('game model', () => {
   });
 });
 
+
+describe('field inventory and recovery', () => {
+  it('falls back to the pistol without changing a spent loadout and switches back on resupply', () => {
+    const gear = createDefaultSave().inventories[0];
+    gear.unlocked.push('sniper');
+    gear.loadout = ['rifle', 'sniper'];
+    gear.ammo.rifle = 0;
+    expect(usableSlot(gear, 0)).toBe(1);
+    gear.ammo.sniper = 0;
+    expect(usableSlot(gear, 0)).toBe(-1);
+    expect(gear.loadout).toEqual(['rifle', 'sniper']);
+    gear.ammo.rifle = 3;
+    expect(usableSlot(gear, -1)).toBe(0);
+  });
+
+  it('does not duplicate a weapon slot when two of the same weapon drop', () => {
+    const gear = createDefaultSave().inventories[0];
+    const ammo = gear.ammo.shotgun;
+    collectWeapon(gear, 'shotgun');
+    collectWeapon(gear, 'shotgun');
+    expect(gear.loadout).toEqual(['pistol', 'rifle', 'shotgun']);
+    expect(gear.unlocked).toEqual(gear.loadout);
+    expect(gear.ammo.shotgun).toBe(ammo + 2 * WEAPONS.shotgun.magazine);
+  });
+
+  it('ignores impossible checkpoints instead of starting a fresh mission with stale health or score', () => {
+    const save = createDefaultSave(1);
+    const checkpoint = { seed: 42, teamPoints: 150, health: [2, 1], completedSites: [99] };
+    expect(migrateSave({ ...save, checkpoint })).toEqual(save);
+    expect(migrateSave({ ...save, checkpoint: { ...checkpoint, missionId: 'wrong', completedSites: [5] } })).toEqual(save);
+  });
+});

@@ -1,0 +1,14 @@
+{
+  "name": "Extermination Protocol",
+  "short_name": "Extermination",
+  "description": "Fight through three zombie outbreaks in solo or local co-op play.",
+  "start_url": "./",
+  "scope": "./",
+  "background_color": "#070b0a",
+  "theme_color": "#070b0a",
+  "display": "standalone",
+  "icons": [
+    { "src": "icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "icon-512.png", "type": "image/png", "sizes": "512x512" }
+  ]
+}

@@ -1,6 +1,6 @@
 # Campaign art prompts
 
-The city and laboratory command-screen backgrounds were generated with OpenAI ImageGen and saved as production assets in `public/game-assets/`.
+The city and laboratory command-screen backgrounds were generated with OpenAI ImageGen. The PNG originals are in `art/`. The game loads the smaller WebP copies in `public/game-assets/`.
 
 ## Broken Convoy
 

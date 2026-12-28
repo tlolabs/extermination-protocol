@@ -26,5 +26,6 @@ yarn-error.log*
 
 # deployment and generated files
 /dist/
+/release/
 *.tsbuildinfo
 

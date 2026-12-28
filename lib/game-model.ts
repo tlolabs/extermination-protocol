@@ -1,3 +1,6 @@
+import { loadBindings, type KeyBindings } from './controls';
+export { DEFAULT_BINDINGS, phaserKey, type KeyBindings } from './controls';
+
 export type WeaponId = 'pistol' | 'rifle' | 'shotgun' | 'sniper' | 'flamethrower' | 'rocket' | 'disintegrator' | 'minigun';
 export type SpecialistId = 'heavy' | 'scout';
 export type EnemyId = 'shambler' | 'runner' | 'armored' | 'spitter' | 'bloated';
@@ -92,16 +95,6 @@ export interface GameSettings {
   bindings: KeyBindings;
 }
 
-export interface KeyBindings {
-  p1Up: string; p1Down: string; p1Left: string; p1Right: string; p1Fire: string; p1Ability: string; p1Revive: string;
-  p2Up: string; p2Down: string; p2Left: string; p2Right: string; p2Fire: string; p2Ability: string; p2Revive: string;
-}
-
-export const DEFAULT_BINDINGS: KeyBindings = {
-  p1Up: 'W', p1Down: 'S', p1Left: 'A', p1Right: 'D', p1Fire: 'SPACE', p1Ability: 'Q', p1Revive: 'E',
-  p2Up: 'UP', p2Down: 'DOWN', p2Left: 'LEFT', p2Right: 'RIGHT', p2Fire: 'NUMPAD_ZERO', p2Ability: 'NUMPAD_ONE', p2Revive: 'NUMPAD_ENTER',
-};
-
 export interface CheckpointState {
   missionId?: MissionId;
   seed: number;
@@ -162,17 +155,17 @@ export const ENEMIES: Record<EnemyId, EnemyDefinition> = {
 export const MISSIONS: Record<MissionId, MissionDefinition> = {
   'dead-harvest': {
     id: 'dead-harvest', operation: 'OPERATION 01', name: 'Dead Harvest', objective: 'Destroy all infection nests', objectiveKind: 'nests', objectiveCount: 3, siteCount: 7,
-    location: 'Countryside exclusion zone', briefing: 'Three nests. One extraction route. A mutant weapons platform is moving through the fields.', art: '/game-assets/countryside-command-art.png', seedOffset: 0,
+    location: 'Countryside exclusion zone', briefing: 'Three nests. One extraction route. A mutant weapons platform is moving through the fields.', art: './game-assets/countryside-command-art.webp', seedOffset: 0,
     boss: { id: 'harvester', name: 'The Harvester', health: 2300, speed: 30, minigunBarrels: 8, phaseTwoAt: 0.5, phaseTwoName: 'Toxic barrage', accent: 0x55e5d0 },
   },
   'broken-convoy': {
     id: 'broken-convoy', operation: 'OPERATION 02', name: 'Broken Convoy', objective: 'Secure three survivor positions', objectiveKind: 'rescues', objectiveCount: 3, siteCount: 7,
-    location: 'Downtown evacuation corridor', briefing: 'The evacuation convoy is trapped downtown. Reach all three survivor positions before the Warden closes the route.', art: '/game-assets/city-command-art.png', seedOffset: 0x3a91,
+    location: 'Downtown evacuation corridor', briefing: 'The evacuation convoy is trapped downtown. Reach all three survivor positions before the Warden closes the route.', art: './game-assets/city-command-art.webp', seedOffset: 0x3a91,
     boss: { id: 'warden', name: 'The Warden', health: 3000, speed: 34, minigunBarrels: 8, phaseTwoAt: 0.5, phaseTwoName: 'Seismic charges', accent: 0xff6b4a },
   },
   'zero-hour': {
     id: 'zero-hour', operation: 'OPERATION 03', name: 'Zero Hour', objective: 'Shut down three reactor controls', objectiveKind: 'reactors', objectiveCount: 3, siteCount: 7,
-    location: 'Sublevel containment laboratory', briefing: 'Containment has failed below the laboratory. Shut down the reactors, then terminate the source of the outbreak.', art: '/game-assets/laboratory-command-art.png', seedOffset: 0x7f23,
+    location: 'Sublevel containment laboratory', briefing: 'Containment has failed below the laboratory. Shut down the reactors, then terminate the source of the outbreak.', art: './game-assets/laboratory-command-art.webp', seedOffset: 0x7f23,
     boss: { id: 'patient-zero', name: 'Patient Zero', health: 3900, speed: 38, minigunBarrels: 8, phaseTwoAt: 0.5, phaseTwoName: 'Containment pulse', accent: 0x6ff7ff },
   },
 };
@@ -195,6 +188,19 @@ export function createDefaultInventory(): InventoryState {
   return { unlocked: ['pistol', 'rifle'], loadout: ['pistol', 'rifle'], ammo: baseAmmo() };
 }
 
+// An empty four-slot loadout must never strand the squad. A slot of -1 is
+// the emergency service pistol and leaves the player's chosen loadout intact.
+export function usableSlot({ loadout, ammo }: InventoryState, requested: number) {
+  const usable = (id: WeaponId) => id === 'pistol' || ammo[id] > 0;
+  return loadout[requested] && usable(loadout[requested]) ? requested : loadout.findIndex(usable);
+}
+
+export function collectWeapon(inventory: InventoryState, weapon: WeaponId) {
+  if (!inventory.unlocked.includes(weapon)) inventory.unlocked.push(weapon);
+  inventory.ammo[weapon] += WEAPONS[weapon].magazine;
+  if (inventory.loadout.length < 4 && !inventory.loadout.includes(weapon)) inventory.loadout.push(weapon);
+}
+
 export function createDefaultSave(seed = Math.floor(Math.random() * 2_000_000_000)): SaveGameV1 {
   const weaponLevels = Object.fromEntries(Object.keys(WEAPONS).map((id) => [id, 0])) as Record<WeaponId, number>;
   return {
@@ -213,7 +219,7 @@ export function createDefaultSave(seed = Math.floor(Math.random() * 2_000_000_00
     },
     inventories: [createDefaultInventory(), createDefaultInventory()],
     upgrades: { health: 0, speed: 0, armor: 0, revive: 0, turret: 0, camouflage: 0, weapons: weaponLevels },
-    settings: { uiScale: 1, aimAssist: 1, soundVolume: 0.45, musicVolume: 0.2, screenShake: true, flashes: true, blood: true, colorSafe: true, subtitles: true, bindings: { ...DEFAULT_BINDINGS } },
+    settings: { uiScale: 1, aimAssist: 1, soundVolume: 0.45, musicVolume: 0.2, screenShake: true, flashes: true, blood: true, colorSafe: true, subtitles: true, bindings: loadBindings() },
     checkpoint: null,
   };
 }
@@ -268,11 +274,7 @@ export function migrateSave(value: unknown): SaveGameV1 {
   }
 
   const rawSettings = candidate.settings;
-  const bindings = { ...fallback.settings.bindings };
-  for (const action of Object.keys(bindings) as (keyof KeyBindings)[]) {
-    const binding = rawSettings?.bindings?.[action];
-    if (typeof binding === 'string' && binding.trim()) bindings[action] = binding.trim().toUpperCase();
-  }
+  const bindings = loadBindings(rawSettings?.bindings);
   const settings: GameSettings = {
     uiScale: clampNum(rawSettings?.uiScale, fallback.settings.uiScale, 0.75, 1.5),
     aimAssist: clampNum(rawSettings?.aimAssist, fallback.settings.aimAssist, 0.5, 1.5),
@@ -292,13 +294,12 @@ export function migrateSave(value: unknown): SaveGameV1 {
   ];
 
   let checkpoint: CheckpointState | null = null;
-  if (candidate.checkpoint && typeof candidate.checkpoint === 'object') {
+  if (candidate.checkpoint && typeof candidate.checkpoint === 'object' &&
+      (candidate.checkpoint.missionId == null || MISSION_ORDER.includes(candidate.checkpoint.missionId))) {
     const cp = candidate.checkpoint;
-    const missionId = cp.missionId && MISSION_ORDER.includes(cp.missionId) ? cp.missionId : 'dead-harvest';
+    const missionId = cp.missionId ?? 'dead-harvest';
     const mission = MISSIONS[missionId];
     const checkpointSeed = validSeed(cp.seed) ? cp.seed : missionSeeds[missionId];
-    // Earlier versions could persist a generated mission seed beside a legacy checkpoint.
-    missionSeeds[missionId] = checkpointSeed;
     const sites = selectNestSites(checkpointSeed, mission.objectiveCount, mission.siteCount);
     const savedSites = cp.completedSites;
     const completedSites = Array.isArray(savedSites)
@@ -309,19 +310,23 @@ export function migrateSave(value: unknown): SaveGameV1 {
       clampNum(cp.health?.[0], 100, 1, 300),
       clampNum(cp.health?.[1], 100, 1, 300),
     ];
-    checkpoint = {
-      missionId,
-      seed: checkpointSeed,
-      completedObjectives: completed,
-      ...(completedSites && { completedSites }),
-      destroyedNests: missionId === 'dead-harvest' ? completed : undefined,
-      teamPoints: clampInt(cp.teamPoints, 0),
-      health,
-      inventories: [
-        normalizeInventory(cp.inventories?.[0], inventories[0]),
-        normalizeInventory(cp.inventories?.[1], inventories[1]),
-      ],
-    };
+    if (completed > 0) {
+      // Legacy checkpoints can carry the original seed beside a regenerated one.
+      missionSeeds[missionId] = checkpointSeed;
+      checkpoint = {
+        missionId,
+        seed: checkpointSeed,
+        completedObjectives: completed,
+        ...(completedSites && { completedSites }),
+        destroyedNests: missionId === 'dead-harvest' ? completed : undefined,
+        teamPoints: clampInt(cp.teamPoints, 0),
+        health,
+        inventories: [
+          normalizeInventory(cp.inventories?.[0], inventories[0]),
+          normalizeInventory(cp.inventories?.[1], inventories[1]),
+        ],
+      };
+    }
   }
 
   const { weapons, ...squadUpgrades } = fallback.upgrades;
@@ -334,7 +339,6 @@ export function migrateSave(value: unknown): SaveGameV1 {
 
   return {
     ...fallback,
-    ...candidate,
     seed,
     points: clampInt(candidate.points, 0),
     lifetimeKills: clampInt(candidate.lifetimeKills, 0),
@@ -481,19 +485,3 @@ export function resetSave(keepSettings = true, currentSave?: SaveGameV1): SaveGa
   }
   return fresh;
 }
-
-export function phaserKey(code: string): string {
-  const named: Record<string, string> = {
-    Space: 'SPACE', ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
-    Enter: 'ENTER', ShiftLeft: 'SHIFT', ShiftRight: 'SHIFT', ControlLeft: 'CTRL', ControlRight: 'CTRL',
-    NumpadEnter: 'NUMPAD_ENTER', Numpad0: 'NUMPAD_ZERO', Numpad1: 'NUMPAD_ONE', Numpad2: 'NUMPAD_TWO',
-    Numpad3: 'NUMPAD_THREE', Numpad4: 'NUMPAD_FOUR', Numpad5: 'NUMPAD_FIVE', Numpad6: 'NUMPAD_SIX',
-    Numpad7: 'NUMPAD_SEVEN', Numpad8: 'NUMPAD_EIGHT', Numpad9: 'NUMPAD_NINE',
-    Digit0: 'ZERO', Digit1: 'ONE', Digit2: 'TWO', Digit3: 'THREE', Digit4: 'FOUR',
-    Digit5: 'FIVE', Digit6: 'SIX', Digit7: 'SEVEN', Digit8: 'EIGHT', Digit9: 'NINE',
-  };
-  if (named[code]) return named[code];
-  if (code.startsWith('Key')) return code.slice(3).toUpperCase();
-  return code.toUpperCase();
-}
-
