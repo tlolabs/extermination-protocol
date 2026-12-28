@@ -28,3 +28,9 @@ yarn-error.log*
 /dist/
 *.tsbuildinfo
 
+
+# Local Godot editor, imports and generated web runtime
+/.tools/
+/godot/.godot/
+/public/engine/
+/build/

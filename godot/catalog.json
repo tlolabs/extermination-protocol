@@ -1,0 +1,225 @@
+{
+  "weapons": {
+    "pistol": {
+      "id": "pistol",
+      "name": "M9 Service Pistol",
+      "shortName": "M9",
+      "damage": 24,
+      "fireDelay": 260,
+      "range": 430,
+      "magazine": 12,
+      "reserve": 999,
+      "color": 16765578
+    },
+    "rifle": {
+      "id": "rifle",
+      "name": "M4 Assault Rifle",
+      "shortName": "M4",
+      "damage": 17,
+      "fireDelay": 105,
+      "range": 540,
+      "magazine": 30,
+      "reserve": 180,
+      "color": 16757831
+    },
+    "shotgun": {
+      "id": "shotgun",
+      "name": "Tactical Shotgun",
+      "shortName": "SG",
+      "damage": 13,
+      "fireDelay": 620,
+      "range": 310,
+      "magazine": 8,
+      "reserve": 36,
+      "color": 16751165,
+      "pellets": 7,
+      "spread": 0.28
+    },
+    "sniper": {
+      "id": "sniper",
+      "name": "Anti-Materiel Rifle",
+      "shortName": "AMR",
+      "damage": 145,
+      "fireDelay": 980,
+      "range": 900,
+      "magazine": 5,
+      "reserve": 24,
+      "color": 16051154,
+      "pierce": 3
+    },
+    "flamethrower": {
+      "id": "flamethrower",
+      "name": "M2 Flamethrower",
+      "shortName": "FLM",
+      "damage": 9,
+      "fireDelay": 75,
+      "range": 245,
+      "magazine": 60,
+      "reserve": 120,
+      "color": 16738848,
+      "flame": true
+    },
+    "rocket": {
+      "id": "rocket",
+      "name": "M72 Rocket Launcher",
+      "shortName": "RKT",
+      "damage": 190,
+      "fireDelay": 1250,
+      "range": 720,
+      "magazine": 1,
+      "reserve": 8,
+      "color": 16766298,
+      "explosive": true
+    },
+    "disintegrator": {
+      "id": "disintegrator",
+      "name": "VX Disintegrator",
+      "shortName": "VX",
+      "damage": 420,
+      "fireDelay": 900,
+      "range": 980,
+      "magazine": 4,
+      "reserve": 0,
+      "color": 5698783,
+      "pierce": 99,
+      "energy": true
+    },
+    "minigun": {
+      "id": "minigun",
+      "name": "XM-8 Eight-Barrel Minigun",
+      "shortName": "XM8",
+      "damage": 22,
+      "fireDelay": 62,
+      "range": 650,
+      "magazine": 180,
+      "reserve": 360,
+      "color": 16761180,
+      "pierce": 2
+    }
+  },
+  "enemies": {
+    "shambler": {
+      "id": "shambler",
+      "name": "Shambler",
+      "health": 50,
+      "speed": 42,
+      "damage": 8,
+      "radius": 16,
+      "color": 7900242,
+      "threat": 1
+    },
+    "runner": {
+      "id": "runner",
+      "name": "Runner",
+      "health": 34,
+      "speed": 88,
+      "damage": 7,
+      "radius": 13,
+      "color": 13149262,
+      "threat": 3
+    },
+    "armored": {
+      "id": "armored",
+      "name": "Armored",
+      "health": 150,
+      "speed": 30,
+      "damage": 13,
+      "radius": 20,
+      "color": 6647917,
+      "threat": 4
+    },
+    "spitter": {
+      "id": "spitter",
+      "name": "Toxic Spitter",
+      "health": 58,
+      "speed": 36,
+      "damage": 10,
+      "radius": 16,
+      "color": 5556645,
+      "threat": 5,
+      "ranged": true
+    },
+    "bloated": {
+      "id": "bloated",
+      "name": "Bloated",
+      "health": 92,
+      "speed": 27,
+      "damage": 22,
+      "radius": 23,
+      "color": 11106638,
+      "threat": 4,
+      "explosive": true
+    }
+  },
+  "missions": {
+    "dead-harvest": {
+      "id": "dead-harvest",
+      "operation": "OPERATION 01",
+      "name": "Dead Harvest",
+      "objective": "Destroy all infection nests",
+      "objectiveKind": "nests",
+      "objectiveCount": 3,
+      "siteCount": 7,
+      "location": "Countryside exclusion zone",
+      "briefing": "Three nests. One extraction route. A mutant weapons platform is moving through the fields.",
+      "art": "./game-assets/countryside-command-art.webp",
+      "seedOffset": 0,
+      "boss": {
+        "id": "harvester",
+        "name": "The Harvester",
+        "health": 2300,
+        "speed": 30,
+        "minigunBarrels": 8,
+        "phaseTwoAt": 0.5,
+        "phaseTwoName": "Toxic barrage",
+        "accent": 5629392
+      }
+    },
+    "broken-convoy": {
+      "id": "broken-convoy",
+      "operation": "OPERATION 02",
+      "name": "Broken Convoy",
+      "objective": "Secure three survivor positions",
+      "objectiveKind": "rescues",
+      "objectiveCount": 3,
+      "siteCount": 7,
+      "location": "Downtown evacuation corridor",
+      "briefing": "The evacuation convoy is trapped downtown. Reach all three survivor positions before the Warden closes the route.",
+      "art": "./game-assets/city-command-art.webp",
+      "seedOffset": 14993,
+      "boss": {
+        "id": "warden",
+        "name": "The Warden",
+        "health": 3000,
+        "speed": 34,
+        "minigunBarrels": 8,
+        "phaseTwoAt": 0.5,
+        "phaseTwoName": "Seismic charges",
+        "accent": 16739146
+      }
+    },
+    "zero-hour": {
+      "id": "zero-hour",
+      "operation": "OPERATION 03",
+      "name": "Zero Hour",
+      "objective": "Shut down three reactor controls",
+      "objectiveKind": "reactors",
+      "objectiveCount": 3,
+      "siteCount": 7,
+      "location": "Sublevel containment laboratory",
+      "briefing": "Containment has failed below the laboratory. Shut down the reactors, then terminate the source of the outbreak.",
+      "art": "./game-assets/laboratory-command-art.webp",
+      "seedOffset": 32547,
+      "boss": {
+        "id": "patient-zero",
+        "name": "Patient Zero",
+        "health": 3900,
+        "speed": 38,
+        "minigunBarrels": 8,
+        "phaseTwoAt": 0.5,
+        "phaseTwoName": "Containment pulse",
+        "accent": 7337983
+      }
+    }
+  }
+}

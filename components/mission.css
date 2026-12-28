@@ -1,0 +1,148 @@
+.mission-shell {
+  position: fixed;
+  inset: 0;
+  background: #071419;
+  --edge-x: max(env(safe-area-inset-left), 2.5vw);
+  --edge-r: max(env(safe-area-inset-right), 2.5vw);
+  --edge-y: max(env(safe-area-inset-top), 3.6vh);
+  --edge-b: max(env(safe-area-inset-bottom), 3.6vh);
+}
+.game-canvas, .field-viewport, .field-viewport iframe, .hud, .field-shade, .deploying { position: absolute; inset: 0; }
+.game-canvas { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; overflow: hidden; }
+.field-viewport { cursor: crosshair; }
+.field-viewport iframe { width: 100%; height: 100%; display: block; border: 0; pointer-events: none; }
+.field-shade { background: radial-gradient(ellipse at center, transparent 47%, #000d1940 87%, #00080dc9); pointer-events: none; }
+.deploying {
+  display: grid;
+  place-items: center;
+  text-align: center;
+  background: linear-gradient(#061417c9,#061417f7), url('/game-assets/dead-harvest.webp') 65% center / cover;
+  padding: 16px;
+  overflow: auto;
+}
+.deploying>div { width: min(425px,100%); }
+.crest { margin: 0 auto 18px; width: 62px; }
+.deploying progress { margin-top: 24px; height: 7px; border: none; }
+.deploying p, .deploying output { display: block; color: var(--soft); margin-block: 14px 26px; }
+.deploying .action-row { justify-content: center; }
+.mission-shell progress { display: block; width: 100%; accent-color: var(--bar, var(--orange)); appearance: none; background: #9bb9bc47; border: 0; }
+.mission-shell progress::-webkit-progress-bar { background-color: transparent; }
+.mission-shell progress::-webkit-progress-value { background: var(--bar,var(--orange)); }
+.mission-shell progress::-moz-progress-bar { background: var(--bar,var(--orange)); }
+.hud {
+  pointer-events: none;
+  font-size: calc(clamp(14px,1.17vw,21px) * var(--ui-scale));
+  font-family: var(--display);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+.mission-info, .boss-health, .squad-vitals, .legend, .radio, .pause-trigger, .radar { position: absolute; }
+.mission-info { top: var(--edge-y); left: var(--edge-x); padding: .86em 1.2em; background: linear-gradient(90deg,#041217f5,#05171caa); border-left: 3px solid var(--orange); }
+.mission-info .eyebrow { display: flex; align-items: center; gap: .66em; font-size: .74em; letter-spacing: .07em; }
+.mission-info .eyebrow i { height: 1em; border-left: 1px solid #f4f3e752; margin-inline: .36em; }
+.mission-info h2 { font-size: 1.41em; margin-top: .31em; }
+.mission-info h2 b { margin-left: .68em; color: var(--amber); }
+.mission-info progress { height: 7px; margin-top: .5em; --bar: var(--mint); }
+.radar { top: var(--edge-y); right: calc(var(--edge-r) + 54px); width: clamp(140px,13vw,236px); filter: drop-shadow(0 2px 6px #0008); }
+.pause-trigger { top: var(--edge-y); right: var(--edge-r); }
+.squad-vitals { bottom: var(--edge-b); left: var(--edge-x); display: grid; gap: 4px; }
+.vitals {
+  --bar: #ffb45f;
+  display: flex;
+  align-items: center;
+  gap: 1.1em;
+  padding: .58em 1em;
+  background: #041317db;
+  border-left: 3px solid var(--bar);
+}
+.vitals+.vitals { --bar: #58e7d5; }
+.call-sign { color: var(--bar); min-width: 4.05em; }
+.call-sign b { color: var(--paper); margin-left: .3em; }
+.meter { width: 5.9em; font: bold .75em/1 var(--mono); }
+.meter progress { margin-top: .41em; height: .35em; }
+.weapon-count { font-size: 1.1em; min-width: 3em; }
+.weapon-count b { color: var(--soft); }
+.ability-time, .legend { display: flex; align-items: center; font: 700 .75em/1.3 var(--mono); }
+.ability-time { color: var(--bar); gap: .35em; min-width: 5.4em; }
+.legend { bottom: var(--edge-b); right: var(--edge-r); gap: 1.2em; padding: 1.15em 1.3em; background: #051114c7; font-size: .7em; }
+.legend kbd { margin-right: 4px; }
+.boss-health, .radio { left: 50%; transform: translateX(-50%); background: #021015de; padding: .65em 1.1em; text-align: center; }
+.boss-health { top: var(--edge-y); width: min(29%,430px); letter-spacing: .057em; }
+.boss-health progress { margin-top: .6em; height: 6px; }
+.radio {
+  bottom: max(18vh,calc(var(--edge-b) + 7.3em));
+  width: max-content;
+  max-width: 78vw;
+  font-size: 1.06em;
+  letter-spacing: .045em;
+  border-bottom: 2px solid #ff702bad;
+}
+.radio.alert { background: #772617ed; border-color: #ff8768; }
+.joystick, .triggers, .trigger {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+.joystick, .triggers { bottom: calc(var(--edge-b) + 3px); width: calc(3 * var(--unit)); height: calc(3 * var(--unit)); }
+.touch { --unit: clamp(43px,min(12.8vmin,6.9vh),66px); }
+.joystick { left: calc(var(--edge-x) + 10px); background: #03191e80; border-radius: 50%; border: 2px solid #dae8e880; }
+.joystick>div { background: #fff7e6b8; width: 43%; height: 43%; border: 2px solid #fffbf2ba; border-radius: 50%; }
+.triggers { right: calc(var(--edge-r) + 5px); }
+.trigger { width: var(--unit); height: var(--unit); background: #03171fbd; border: 1px solid #dff1ee8c; border-radius: 50%; font: 700 18px var(--display); }
+.trigger.fire { width: calc(1.72 * var(--unit)); height: calc(1.72 * var(--unit)); right: 0; bottom: 0; color: white; background: #ce481be6; border: 2px solid #ffac7d; }
+.trigger.ability { left: 6%; top: 7%; }
+.trigger.use { left: 0; bottom: 9%; }
+.trigger.cycle { right: 8%; top: 0; }
+.trigger:active { background: #ffa761; color: #152024; }
+.touch .squad-vitals { left: var(--edge-x); bottom: auto; top: calc(var(--edge-y) + 5.85em); }
+.touch .vitals { font-size: .83em; padding-block: .44em; }
+.touch .radio { bottom: calc(var(--edge-b) + 3 * var(--unit) + 9px); }
+
+.pause-overlay { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: max(15px,env(safe-area-inset-top)) max(15px,env(safe-area-inset-right)) max(15px,env(safe-area-inset-bottom)) max(15px,env(safe-area-inset-left)); place-items: center; border: none; color: inherit; background: #010e12b3; backdrop-filter: blur(8px); }
+.pause-overlay[open] { display: grid; grid-template-rows: minmax(0,1fr); }
+.pause-card { width: min(100%,550px); }
+.pause-card h2 { margin-bottom: 14px; }
+.pause-actions { display: grid; gap: 9px; margin-top: 24px; }
+.pause-actions button { width: 100%; }
+.pause-actions .primary-action { justify-content: space-between; }
+@media (max-width:1130px) { .legend { display: none; } }
+@media (max-width:1050px), (max-height:580px) {
+  .hud { font-size: calc(13px * min(var(--ui-scale),1.1)); }
+  .mission-info { padding: .6em .87em; }
+  .mission-info h2 { font-size: 1.23em; }
+  .touch .squad-vitals { top: calc(var(--edge-y) + 5.4em); }
+  .vitals { gap: .85em; }
+  .radar { width: 123px; }
+  .radio { font-size: .98em; }
+  .boss-health { width: min(30%,265px); font-size: .92em; }
+}
+@media (max-height:580px) {
+  .touch .radio { bottom: var(--edge-b); max-width: 45%; }
+  .touch .vitals { font-size: .87em; }
+  .touch .ability-time { display: none; }
+  .radar { width: 99px; }
+  .touch .squad-vitals { top: calc(var(--edge-y) + 5.85em); }
+}
+@media (max-width:705px) {
+  .boss-health { left: var(--edge-x); transform: none; top: calc(var(--edge-y) + 6em); width: 220px; }
+  .touch .boss-health { top: calc(var(--edge-y) + 11.7em); }
+  .mission-info { font-size: .9em; max-width: calc(100% - var(--edge-x) - var(--edge-r) - 52px); }
+  .mission-info .eyebrow { font-size: .79em; gap: .41em; }
+  .mission-info .eyebrow i { margin-inline: .15em; }
+  .mission-info .eyebrow svg { width: 12px; }
+  .radar { width: 98px; top: calc(var(--edge-y) + 54px); right: var(--edge-r); }
+  .ability-time { display: none; }
+  .touch .squad-vitals { top: calc(var(--edge-y) + 5.25em); }
+  .touch .vitals { font-size: .94em; }
+  .radio { max-width: 95%; }
+  .deploying h2 { font-size: 33px; }
+}
+@media (max-width:400px) {
+  .radar { width: 24vw; top: calc(var(--edge-y) + 68px); }
+  .vitals { gap: .66em; padding-inline: .63em; }
+  .touch .vitals { font-size: .88em; }
+  .touch .radio { font-size: .92em; }
+}

@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
-  MISSION_ORDER, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked,
-  migrateSave, missionSeed, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, recordCheckpoint,
-  resetSave, restoreInventory, selectAutoTarget, selectNestSites, toggleWeaponLoadout, unlockDisintegrator, unlockMinigun, upgradeCost,
+  MISSION_ORDER,
+  WEAPONS,
+  clearCheckpoint,
+  createDefaultSave,
+  isMissionUnlocked,
+  migrateSave,
+  missionSeed,
+  bindingName,
+  purchaseUpgrade,
+  purchaseWeaponUpgrade,
+  recordCheckpoint,
+  resetSave,
+  restoreInventory,
+  selectAutoTarget,
+  selectNestSites,
+  toggleWeaponLoadout,
+  unlockDisintegrator,
+  unlockMinigun,
+  upgradeCost,
 } from './game-model';
 
 describe('game model', () => {
@@ -13,25 +29,43 @@ describe('game model', () => {
   });
 
   it('prioritizes a visible boss, then threat and distance', () => {
-    expect(selectAutoTarget([
-      { id: 'near', distance: 20, threat: 1, lineOfSight: true },
-      { id: 'boss', distance: 180, threat: 1, lineOfSight: true, boss: true },
-      { id: 'hidden', distance: 2, threat: 9, lineOfSight: false },
-    ], 200)?.id).toBe('boss');
+    expect(
+      selectAutoTarget(
+        [
+          { id: 'near', distance: 20, threat: 1, lineOfSight: true },
+          { id: 'boss', distance: 180, threat: 1, lineOfSight: true, boss: true },
+          { id: 'hidden', distance: 2, threat: 9, lineOfSight: false },
+        ],
+        200,
+      )?.id,
+    ).toBe('boss');
 
-    expect(selectAutoTarget([
-      { id: 'weak_close', distance: 30, threat: 1, lineOfSight: true },
-      { id: 'strong_far', distance: 120, threat: 5, lineOfSight: true },
-    ], 150)?.id).toBe('strong_far');
+    expect(
+      selectAutoTarget(
+        [
+          { id: 'weak_close', distance: 30, threat: 1, lineOfSight: true },
+          { id: 'strong_far', distance: 120, threat: 5, lineOfSight: true },
+        ],
+        150,
+      )?.id,
+    ).toBe('strong_far');
 
-    expect(selectAutoTarget([
-      { id: 'threat_far', distance: 80, threat: 3, lineOfSight: true },
-      { id: 'threat_near', distance: 40, threat: 3, lineOfSight: true },
-    ], 100)?.id).toBe('threat_near');
+    expect(
+      selectAutoTarget(
+        [
+          { id: 'threat_far', distance: 80, threat: 3, lineOfSight: true },
+          { id: 'threat_near', distance: 40, threat: 3, lineOfSight: true },
+        ],
+        100,
+      )?.id,
+    ).toBe('threat_near');
 
-    expect(selectAutoTarget([
-      { id: 'out_of_range', distance: 250, threat: 10, lineOfSight: true, boss: true },
-    ], 200)).toBeNull();
+    expect(
+      selectAutoTarget(
+        [{ id: 'out_of_range', distance: 250, threat: 10, lineOfSight: true, boss: true }],
+        200,
+      ),
+    ).toBeNull();
   });
 
   it('uses the intended upgrade price ladder and refuses unaffordable purchases', () => {
@@ -46,18 +80,29 @@ describe('game model', () => {
   it('persists the cheat unlock and initial charge for both soldiers', () => {
     const unlocked = unlockDisintegrator(createDefaultSave(2));
     expect(unlocked.cheatEnabled).toBe(true);
-    expect(unlocked.inventories.every((inventory) => inventory.unlocked.includes('disintegrator'))).toBe(true);
+    expect(unlocked.inventories.every((inventory) => inventory.unlocked.includes('disintegrator'))).toBe(
+      true,
+    );
     expect(unlocked.inventories[0].ammo.disintegrator).toBe(4);
   });
 
   it('clones checkpoints and recovers malformed saves', () => {
     const save = createDefaultSave(3);
-    const checkpoint = { seed: 3, destroyedNests: 1, teamPoints: 12, health: [80, 60] as [number, number], inventories: structuredClone(save.inventories) };
+    const checkpoint = {
+      seed: 3,
+      destroyedNests: 1,
+      teamPoints: 12,
+      health: [80, 60] as [number, number],
+      inventories: structuredClone(save.inventories),
+    };
     const stored = recordCheckpoint(save, checkpoint);
     checkpoint.health[0] = 1;
     expect(stored.checkpoint?.health[0]).toBe(80);
     expect(migrateSave({ version: 99 }).version).toBe(1);
-    expect(migrateSave({ ...save, settings: { ...save.settings, bindings: { p1Fire: 'F' } } }).settings.bindings.p1Fire).toBe('F');
+    expect(
+      migrateSave({ ...save, settings: { ...save.settings, bindings: { p1Fire: 'F' } } }).settings
+        .bindings.p1Fire,
+    ).toBe('F');
   });
 
   it('unlocks the three campaign missions in order with stable per-mission seeds', () => {
@@ -81,7 +126,18 @@ describe('game model', () => {
 
   it('migrates countryside checkpoints into the campaign checkpoint format', () => {
     const save = createDefaultSave(33);
-    const migrated = migrateSave({ ...save, missionSeeds: undefined, completedMissions: undefined, checkpoint: { seed: 33, destroyedNests: 2, teamPoints: 14, health: [90, 80], inventories: save.inventories } });
+    const migrated = migrateSave({
+      ...save,
+      missionSeeds: undefined,
+      completedMissions: undefined,
+      checkpoint: {
+        seed: 33,
+        destroyedNests: 2,
+        teamPoints: 14,
+        health: [90, 80],
+        inventories: save.inventories,
+      },
+    });
     expect(migrated.checkpoint?.missionId).toBe('dead-harvest');
     expect(migrated.checkpoint?.completedObjectives).toBe(2);
     expect(migrated.missionSeeds['dead-harvest']).toBe(migrated.checkpoint?.seed);
@@ -91,7 +147,13 @@ describe('game model', () => {
 
   it('reconciles a previously migrated legacy save with its checkpoint seed', () => {
     const save = { ...createDefaultSave(33), missionSeeds: createDefaultSave(9001).missionSeeds };
-    const checkpoint = { seed: 33, destroyedNests: 2, teamPoints: 14, health: [90, 80], inventories: save.inventories };
+    const checkpoint = {
+      seed: 33,
+      destroyedNests: 2,
+      teamPoints: 14,
+      health: [90, 80],
+      inventories: save.inventories,
+    };
     expect(save.missionSeeds['dead-harvest']).not.toBe(checkpoint.seed);
 
     const migrated = migrateSave({ ...save, checkpoint });
@@ -106,8 +168,13 @@ describe('game model', () => {
     const seed = save.missionSeeds['dead-harvest'];
     const site = selectNestSites(seed)[2];
     const stored = recordCheckpoint(save, {
-      missionId: 'dead-harvest', seed, completedObjectives: 3, completedSites: [site, 100, site],
-      teamPoints: 10, health: [90, 80], inventories: save.inventories,
+      missionId: 'dead-harvest',
+      seed,
+      completedObjectives: 3,
+      completedSites: [site, 100, site],
+      teamPoints: 10,
+      health: [90, 80],
+      inventories: save.inventories,
     });
 
     const resumed = migrateSave(JSON.parse(JSON.stringify(stored)));
@@ -160,13 +227,22 @@ describe('game model', () => {
       ...save,
       points: 100,
       upgrades: {
-        health: '1', speed: 1.7, armor: -4, revive: NaN, turret: 99, camouflage: 2,
+        health: '1',
+        speed: 1.7,
+        armor: -4,
+        revive: NaN,
+        turret: 99,
+        camouflage: 2,
         weapons: { rifle: '0', shotgun: 2, minigun: Infinity },
       },
     });
 
     expect(migrated.upgrades).toEqual({
-      ...save.upgrades, speed: 1, turret: 3, camouflage: 2, weapons: { ...save.upgrades.weapons, shotgun: 2 },
+      ...save.upgrades,
+      speed: 1,
+      turret: 3,
+      camouflage: 2,
+      weapons: { ...save.upgrades.weapons, shotgun: 2 },
     });
     const armor = purchaseUpgrade(migrated, 'armor');
     const rifle = purchaseWeaponUpgrade(migrated, 'rifle');
@@ -182,8 +258,15 @@ describe('game model', () => {
       completedMissions: ['dead-harvest', 'constructor', 'dead-harvest'],
       inventories: { broken: true },
       checkpoint: {
-        seed: save.missionSeeds['dead-harvest'], completedObjectives: 1,
-        inventories: [{ unlocked: ['rifle', 'toString'], loadout: ['shotgun', 'rifle', 'rifle'], ammo: { rifle: 0 } }],
+        seed: save.missionSeeds['dead-harvest'],
+        completedObjectives: 1,
+        inventories: [
+          {
+            unlocked: ['rifle', 'toString'],
+            loadout: ['shotgun', 'rifle', 'rifle'],
+            ammo: { rifle: 0 },
+          },
+        ],
       },
     });
 
@@ -191,7 +274,9 @@ describe('game model', () => {
     expect(migrated.completedMissions).toEqual(['dead-harvest']);
     expect(migrated.inventories).toEqual(save.inventories);
     expect(migrated.checkpoint?.inventories[0]).toMatchObject({
-      unlocked: ['pistol', 'rifle'], loadout: ['rifle'], ammo: { rifle: 0 },
+      unlocked: ['pistol', 'rifle'],
+      loadout: ['rifle'],
+      ammo: { rifle: 0 },
     });
     expect(migrated.checkpoint?.inventories[1]).toEqual(save.inventories[1]);
   });
@@ -205,8 +290,12 @@ describe('game model', () => {
     checkpointInventories[0].loadout = ['pistol', 'flamethrower'];
     checkpointInventories[0].ammo.rifle = 7;
     const withCheckpoint = recordCheckpoint(save, {
-      missionId: 'dead-harvest', seed: save.missionSeeds['dead-harvest'], completedObjectives: 1,
-      teamPoints: 4, health: [80, 80], inventories: checkpointInventories,
+      missionId: 'dead-harvest',
+      seed: save.missionSeeds['dead-harvest'],
+      completedObjectives: 1,
+      teamPoints: 4,
+      health: [80, 80],
+      inventories: checkpointInventories,
     });
 
     const equipped = toggleWeaponLoadout(withCheckpoint, 0, 'rocket');
@@ -224,14 +313,25 @@ describe('game model', () => {
   it('clears checkpoint and resets progress while optionally preserving settings', () => {
     const save = createDefaultSave(55);
     const withCp = recordCheckpoint(save, {
-      seed: 55, missionId: 'dead-harvest', completedObjectives: 1, teamPoints: 10,
-      health: [100, 100], inventories: save.inventories,
+      seed: 55,
+      missionId: 'dead-harvest',
+      completedObjectives: 1,
+      teamPoints: 10,
+      health: [100, 100],
+      inventories: save.inventories,
     });
     expect(withCp.checkpoint).not.toBeNull();
     const cleared = clearCheckpoint(withCp);
     expect(cleared.checkpoint).toBeNull();
 
-    const customized = { ...save, settings: { ...save.settings, flashes: false, bindings: { ...save.settings.bindings, p1Fire: 'ENTER' } } };
+    const customized = {
+      ...save,
+      settings: {
+        ...save.settings,
+        flashes: false,
+        bindings: { ...save.settings.bindings, p1Fire: 'ENTER' },
+      },
+    };
     const resetPreserved = resetSave(true, customized);
     expect(resetPreserved.settings).toEqual(customized.settings);
     expect(resetPreserved.settings.bindings).not.toBe(customized.settings.bindings);
@@ -242,16 +342,15 @@ describe('game model', () => {
     expect(resetFresh.settings.flashes).toBe(true);
   });
 
-  it('maps keyboard codes to Phaser-compatible key names including digit rows and special keys', () => {
-    expect(phaserKey('Space')).toBe('SPACE');
-    expect(phaserKey('KeyW')).toBe('W');
-    expect(phaserKey('Digit1')).toBe('ONE');
-    expect(phaserKey('Digit9')).toBe('NINE');
-    expect(phaserKey('Digit0')).toBe('ZERO');
-    expect(phaserKey('ArrowUp')).toBe('UP');
-    expect(phaserKey('ShiftLeft')).toBe('SHIFT');
-    expect(phaserKey('NumpadEnter')).toBe('NUMPAD_ENTER');
-    expect(phaserKey('Tab')).toBe('TAB');
+  it('maps keyboard codes to saved binding names including digit rows and special keys', () => {
+    expect(bindingName('Space')).toBe('SPACE');
+    expect(bindingName('KeyW')).toBe('W');
+    expect(bindingName('Digit1')).toBe('ONE');
+    expect(bindingName('Digit9')).toBe('NINE');
+    expect(bindingName('Digit0')).toBe('ZERO');
+    expect(bindingName('ArrowUp')).toBe('UP');
+    expect(bindingName('ShiftLeft')).toBe('SHIFT');
+    expect(bindingName('NumpadEnter')).toBe('NUMPAD_ENTER');
+    expect(bindingName('Tab')).toBe('TAB');
   });
 });
-

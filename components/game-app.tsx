@@ -1,580 +1,834 @@
-'use client';
-
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, Crosshair, Gamepad2, LockKeyhole, Pause, Radio, RotateCcw, Settings, Shield, ShoppingCart, Skull, Users } from 'lucide-react';
-import { GameCanvas, type MissionOutcome } from './game-canvas';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  MISSION_ORDER, MISSIONS, WEAPONS, clearCheckpoint, createDefaultSave, isMissionUnlocked, migrateSave, phaserKey, purchaseUpgrade, purchaseWeaponUpgrade, resetSave, toggleWeaponLoadout, unlockDisintegrator, unlockMinigun,
-  upgradeCost, type Difficulty, type KeyBindings, type MissionId, type SaveGameV1, type SpecialistId, type WeaponId,
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Check,
+  ChevronRight,
+  ChevronsRight,
+  CircleHelp,
+  Crosshair,
+  Gamepad2,
+  Keyboard,
+  LockKeyhole,
+  Maximize,
+  Minimize,
+  Package,
+  Radar,
+  RotateCcw,
+  Settings,
+  Share2,
+  Shield,
+  Skull,
+  Smartphone,
+  Trophy,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+  Zap,
+} from 'lucide-react';
+import { GameCanvas, timestamp } from './game-canvas';
+import { SettingsPanel } from './settings';
+import {
+  MISSIONS,
+  MISSION_ORDER,
+  WEAPONS,
+  clearCheckpoint,
+  createDefaultSave,
+  isMissionUnlocked,
+  migrateSave,
+  purchaseUpgrade,
+  purchaseWeaponUpgrade,
+  recordCheckpoint,
+  toggleWeaponLoadout,
+  unlockDisintegrator,
+  upgradeCost,
+  type Difficulty,
+  type GameSettings,
+  type MissionId,
+  type SaveGameV1,
+  type SpecialistId,
+  type WeaponId,
 } from '@/lib/game-model';
+import { creditMission, missionConfig, type MissionOutcome } from '@/lib/campaign';
+import { fieldAudio } from '@/lib/field-audio';
+import { keyLabel, movementLabel } from '@/lib/controls';
 
-type Screen = 'title' | 'setup' | 'armory' | 'mission' | 'results' | 'settings';
+type Screen = 'title' | 'setup' | 'armory' | 'settings' | 'manual' | 'mission' | 'results';
 const SAVE_KEY = 'extermination-protocol-save-v1';
-
 const upgradeTracks = [
   ['health', 'Squad health', '+10% maximum health'],
   ['speed', 'Movement', '+5% movement speed'],
   ['armor', 'Body armor', '+5% damage resistance'],
-  ['revive', 'Combat revive', '-0.3s revive time'],
-  ['turret', 'Heavy turret', '+duration and fire rate'],
+  ['revive', 'Combat revive', 'Revive 0.3s faster'],
+  ['turret', 'Heavy turret', 'Longer duration and faster fire'],
   ['camouflage', 'Scout camouflage', '+0.6s concealment'],
 ] as const;
 
-function storeSave(save: SaveGameV1) {
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify(save)); } catch { /* Private mode can reject storage. */ }
+function loadCampaign() {
+  try {
+    const data = localStorage.getItem(SAVE_KEY);
+    if (data) return migrateSave(JSON.parse(data));
+  } catch {
+    /* Missing or unavailable storage still permits a local run. */
+  }
+  const fresh = createDefaultSave();
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    fresh.settings.screenShake = false;
+    fresh.settings.flashes = false;
+  }
+  return fresh;
+}
+
+function currentMission(save: SaveGameV1) {
+  const checkpoint = save.checkpoint?.missionId;
+  if (checkpoint && isMissionUnlocked(save, checkpoint)) return checkpoint;
+  return (
+    MISSION_ORDER.find((id) => !save.completedMissions.includes(id) && isMissionUnlocked(save, id)) ??
+    MISSION_ORDER[0]
+  );
 }
 
 export default function GameApp() {
+  const [save, setSaveState] = useState(loadCampaign);
+  const latest = useRef(save);
   const [screen, setScreen] = useState<Screen>('title');
-  const [save, setSaveState] = useState(() => createDefaultSave());
-  const [ready, setReady] = useState(false);
   const [players, setPlayers] = useState<1 | 2>(1);
   const [soloRole, setSoloRole] = useState<SpecialistId>('heavy');
   const [difficulty, setDifficulty] = useState<Difficulty>('normal');
-  const [missionId, setMissionId] = useState<MissionId>('dead-harvest');
-  const [outcome, setOutcome] = useState<MissionOutcome | null>(null);
-  const [rewardFirstClear, setRewardFirstClear] = useState(false);
+  const [missionId, setMission] = useState<MissionId>(() => currentMission(save));
+  const [outcome, setOutcome] = useState<MissionOutcome>();
+  const [firstClear, setFirstClear] = useState(false);
   const [notice, setNotice] = useState('');
+  const [ephemeral, setEphemeral] = useState(false);
   const [missionKey, setMissionKey] = useState(0);
   const [paused, setPaused] = useState(false);
-  const [pauseSettingsOpen, setPauseSettingsOpen] = useState(false);
-  const pauseDialogRef = useRef<HTMLDialogElement>(null);
-  const codeBuffer = useRef('');
-  const preMission = useRef(save);
-  const latestSave = useRef(save);
+  const [pauseSettings, setPauseSettings] = useState(false);
+  const [full, setFull] = useState(Boolean(document.fullscreenElement));
+  const [copyURL, setCopyURL] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const mission = MISSIONS[missionId];
+  const config = missionConfig(save, { players, soloRole, difficulty, missionId });
+  const checkpoint = config.completed.length > 0;
+  const nextId = MISSION_ORDER[MISSION_ORDER.indexOf(missionId) + 1];
+  const setSave = useCallback((next: SaveGameV1) => {
+    latest.current = next;
+    setSaveState(next);
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify(next));
+    } catch {
+      setEphemeral(true);
+    }
+  }, []);
 
-  const resumeOperation = useCallback(() => {
-    pauseDialogRef.current?.close();
+  const closePause = useCallback(() => {
+    dialog.current?.close();
+    setPauseSettings(false);
     setPaused(false);
   }, []);
-
-  const dismissPause = useCallback(() => {
-    if (pauseSettingsOpen) setPauseSettingsOpen(false);
-    else resumeOperation();
-  }, [pauseSettingsOpen, resumeOperation]);
+  const title = useCallback(() => {
+    fieldAudio.stop();
+    closePause();
+    setScreen('title');
+  }, [closePause]);
+  const resume = useCallback(() => {
+    closePause();
+    fieldAudio.start(latest.current.settings);
+  }, [closePause]);
+  const back = useCallback(() => {
+    if (copyURL) setCopyURL(false);
+    else if (screen !== 'mission' || !window.strikeTeam) title();
+    else if (!paused) setPaused(true);
+    else if (pauseSettings) setPauseSettings(false);
+    else resume();
+  }, [copyURL, pauseSettings, paused, resume, screen, title]);
 
   useEffect(() => {
-    if (!paused) return;
-    const dialog = pauseDialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
+    if (paused && !dialog.current?.open) dialog.current?.showModal();
   }, [paused]);
-
   useEffect(() => {
-    if (screen !== 'mission') return;
-    const handleEscape = (event: KeyboardEvent) => {
-      if (event.code !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault();
-      if (event.repeat) return;
-      if (paused) dismissPause();
-      else setPaused(true);
-    };
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
-  }, [screen, paused, dismissPause]);
-
-  useEffect(() => {
-    queueMicrotask(() => {
-      try {
-        const raw = localStorage.getItem(SAVE_KEY);
-        if (raw) {
-          const loaded = migrateSave(JSON.parse(raw));
-          setSaveState(loaded);
-          latestSave.current = loaded;
-          const resumable = loaded.checkpoint?.missionId;
-          if (resumable && isMissionUnlocked(loaded, resumable)) setMissionId(resumable);
-        }
-      } catch { /* Start clean if storage is corrupt. */ }
-      setReady(true);
-    });
+    const onFull = () => setFull(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFull);
+    return () => document.removeEventListener('fullscreenchange', onFull);
   }, []);
-
-  const setSave = (next: SaveGameV1) => { latestSave.current = next; setSaveState(next); storeSave(next); };
-
   useEffect(() => {
-    const listen = (event: KeyboardEvent) => {
-      if (screen !== 'title' || event.key.length !== 1) return;
-      codeBuffer.current = `${codeBuffer.current}${event.key.toUpperCase()}`.slice(-11);
-      if (codeBuffer.current.endsWith('DUST2DUST')) {
-        const next = unlockDisintegrator(save);
-        setSave(next);
-        setNotice('CLASSIFIED WEAPON AUTHORIZED · VX DISINTEGRATOR');
-        window.setTimeout(() => setNotice(''), 4000);
-        codeBuffer.current = '';
+    if (!notice) return;
+    const timeout = window.setTimeout(() => setNotice(''), 3500);
+    return () => window.clearTimeout(timeout);
+  }, [notice]);
+  useEffect(() => {
+    let code = '';
+    const key = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      if (event.code === 'Escape') {
+        event.preventDefault();
+        back();
+      } else if (screen === 'title' && event.key.length === 1) {
+        code = (code + event.key.toUpperCase()).slice(-9);
+        if (code === 'DUST2DUST') {
+          setSave(unlockDisintegrator(latest.current));
+          setNotice('VX Disintegrator authorized');
+          code = '';
+        }
       }
     };
-    window.addEventListener('keydown', listen);
-    return () => window.removeEventListener('keydown', listen);
-  }, [screen, save]);
-
-  const mission = MISSIONS[missionId];
-  const missionSeed = save.missionSeeds[missionId];
-  const checkpointAvailable = Boolean(save.checkpoint?.missionId === missionId && save.checkpoint.seed === missionSeed && (save.checkpoint.completedObjectives ?? save.checkpoint.destroyedNests ?? 0) > 0);
-  const deploymentInventories = checkpointAvailable ? save.checkpoint?.inventories ?? save.inventories : save.inventories;
+    window.addEventListener('keydown', key);
+    return () => window.removeEventListener('keydown', key);
+  }, [back, screen, setSave]);
 
   const deploy = () => {
-    if (!isMissionUnlocked(save, missionId)) return;
-    preMission.current = structuredClone(save);
-    setOutcome(null);
-    setPaused(false);
-    setPauseSettingsOpen(false);
-    setMissionKey((k) => k + 1);
+    if (!isMissionUnlocked(latest.current, missionId)) return;
+    closePause();
+    setOutcome(undefined);
+    fieldAudio.start(latest.current.settings);
+    setMissionKey((value) => value + 1);
     setScreen('mission');
   };
-
-  const finishMission = (result: MissionOutcome) => {
+  const finish = (result: MissionOutcome) => {
+    const active = latest.current;
+    setFirstClear(!active.completedMissions.includes(result.missionId));
     setOutcome(result);
-    const activeSave = latestSave.current;
-    let inventories = result.inventories;
-    if (!result.won) {
-      inventories = inventories.map((inventory, index) => {
-        const before = preMission.current.inventories[index];
-        const ammo = { ...inventory.ammo };
-        inventory.unlocked.forEach((weapon) => { ammo[weapon] = before.unlocked.includes(weapon) ? before.ammo[weapon] : WEAPONS[weapon].magazine; });
-        return { ...inventory, ammo };
-      }) as SaveGameV1['inventories'];
-    }
-    const activeCheckpoint = activeSave.checkpoint;
-    const retainedCheckpoint = activeCheckpoint?.missionId === result.missionId
-      ? result.won ? null : { ...activeCheckpoint, teamPoints: 0, inventories: structuredClone(inventories) }
-      : activeCheckpoint;
-    let next: SaveGameV1 = {
-      ...activeSave,
-      points: activeSave.points + result.score,
-      lifetimeKills: activeSave.lifetimeKills + result.score,
-      bestMissionScore: Math.max(activeSave.bestMissionScore, result.score),
-      clears: activeSave.clears + (result.won ? 1 : 0),
-      inventories,
-      checkpoint: retainedCheckpoint,
-    };
-    if (result.won) {
-      const firstClear = !activeSave.completedMissions.includes(result.missionId);
-      setRewardFirstClear(firstClear);
-      next = { ...next, completedMissions: firstClear ? [...next.completedMissions, result.missionId] : next.completedMissions };
-      if (result.missionId === 'dead-harvest') {
-        if (firstClear) next = unlockDisintegrator(next, false);
-        else next = { ...next, inventories: next.inventories.map((inventory) => ({ ...inventory, ammo: { ...inventory.ammo, disintegrator: inventory.ammo.disintegrator + 4 } })) as SaveGameV1['inventories'] };
-      }
-      if (result.missionId === 'zero-hour') {
-        if (firstClear) next = unlockMinigun(next);
-        else next = { ...next, inventories: next.inventories.map((inventory) => ({ ...inventory, ammo: { ...inventory.ammo, minigun: inventory.ammo.minigun + WEAPONS.minigun.magazine } })) as SaveGameV1['inventories'] };
-      }
-    }
+    const next = creditMission(active, result);
     setSave(next);
+    if (result.won && nextId) setMission(nextId);
     setScreen('results');
   };
 
+  const gameUrl =
+    document.querySelector<HTMLLinkElement>('link[rel="canonical"]')?.href ??
+    location.origin + location.pathname;
+  const share = async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: 'Extermination Protocol', url: gameUrl });
+      else {
+        await navigator.clipboard.writeText(gameUrl);
+        setNotice('Game link copied');
+      }
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) setCopyURL(true);
+    }
+  };
+  const toggleFull = async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setNotice('Full screen is unavailable in this window');
+    }
+  };
   const toggleLoadout = (player: 0 | 1, weapon: WeaponId) => {
     setSave(toggleWeaponLoadout(save, player, weapon));
   };
 
-  if (!ready) return <main className="command-screen loading-screen"><div className="loading-mark"><Crosshair /> Establishing command link…</div></main>;
-
-  if (screen === 'mission') {
-    const interactLabel = missionId === 'zero-hour' ? 'interact / revive' : 'revive';
+  if (screen === 'mission')
     return (
-      <main className="mission-shell" style={{ '--ui-scale': save.settings.uiScale } as React.CSSProperties}>
+      <main
+        className="mission-shell"
+        style={{ '--ui-scale': save.settings.uiScale } as React.CSSProperties}
+      >
         <GameCanvas
           key={missionKey}
-          missionId={missionId}
-          save={save}
-          players={players}
-          soloRole={soloRole}
-          difficulty={difficulty}
-          paused={paused}
-          onCheckpoint={(checkpointSave) => setSave({ ...latestSave.current, checkpoint: checkpointSave.checkpoint })}
-          onFinish={finishMission}
+          {...{ save, missionId, players, soloRole, difficulty, paused }}
+          onPause={() => setPaused(true)}
+          onResume={resume}
+          onInterrupt={closePause}
+          onAbort={title}
+          onCheckpoint={(data) => setSave(recordCheckpoint(latest.current, data))}
+          onFinish={finish}
         />
-        <div className="field-controls">
-          <button
-            className="field-btn"
-            onClick={() => setPaused(true)}
-            aria-label="Pause operation"
-          >
-            <Pause size={15} /> Pause
-          </button>
-          <button
-            className="field-btn"
-            onClick={() => setPaused(true)}
-            aria-label="Abort operation"
-          >
-            <ChevronLeft size={15} /> Abort
-          </button>
-        </div>
-        <div className="control-legend">
-          <span><kbd>{save.settings.bindings.p1Up}/{save.settings.bindings.p1Left}/{save.settings.bindings.p1Down}/{save.settings.bindings.p1Right}</kbd> move</span>
-          <span><kbd>{save.settings.bindings.p1Fire}</kbd> fire</span>
-          <span><kbd>{save.settings.bindings.p1Ability}</kbd> ability</span>
-          <span><kbd>{save.settings.bindings.p1Revive}</kbd> {interactLabel}</span>
-          <span><kbd>1–4</kbd> weapons</span>
-          <span><kbd>ESC</kbd> pause</span>
-        </div>
-
         {paused && (
           <dialog
-            ref={pauseDialogRef}
             className="pause-overlay"
+            ref={dialog}
             aria-labelledby="pause-heading"
             onCancel={(event) => {
               event.preventDefault();
-              dismissPause();
+              back();
             }}
           >
             <div className="pause-card">
-              <span className="eyebrow">TACTICAL PAUSE</span>
-              <h2 id="pause-heading">Operation Suspended</h2>
-              <p className="panel-copy">Exclusion zone active. Status preserved at current checkpoint.</p>
-              {!pauseSettingsOpen ? (
-                <div className="pause-actions">
-                  <button
-                    className="primary-action"
-                    style={{ width: '100%' }}
-                    onClick={resumeOperation}
-                  >
-                    Resume Operation <span>→</span>
+              <span className="eyebrow">
+                {mission.operation} / {mission.name}
+              </span>
+              <h2 id="pause-heading">{pauseSettings ? 'Settings' : 'Mission paused'}</h2>
+              {pauseSettings ? (
+                <>
+                  <button className="back-button" onClick={() => setPauseSettings(false)}>
+                    <ArrowLeft size={17} /> Back to pause menu
                   </button>
-                  <button
-                    className="secondary-action"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      if (save.checkpoint?.missionId === missionId) setSave(clearCheckpoint(save));
-                      pauseDialogRef.current?.close();
-                      deploy();
-                    }}
-                  >
-                    <RotateCcw size={16} /> Restart Mission
-                  </button>
-                  <button
-                    className="secondary-action"
-                    style={{ width: '100%' }}
-                    onClick={() => setPauseSettingsOpen(true)}
-                  >
-                    <Settings size={16} /> Tactical Settings
-                  </button>
-                  <button
-                    className="secondary-action danger-action"
-                    style={{ width: '100%' }}
-                    onClick={() => {
-                      resumeOperation();
-                      setScreen('title');
-                    }}
-                  >
-                    <ChevronLeft size={16} /> Abort Operation
-                  </button>
-                </div>
-              ) : (
-                <div className="pause-settings-container">
                   <SettingsPanel save={save} onChange={setSave} inMission />
-                  <button
-                    className="secondary-action"
-                    style={{ width: '100%', marginTop: '16px' }}
-                    onClick={() => setPauseSettingsOpen(false)}
-                  >
-                    <ChevronLeft size={16} /> Return to Pause Menu
-                  </button>
-                </div>
+                </>
+              ) : (
+                <>
+                  <p className="panel-copy">
+                    {checkpoint
+                      ? `${config.completed.length} of 3 objectives saved at your last checkpoint.`
+                      : 'Complete an objective to save a checkpoint.'}
+                  </p>
+                  <div className="pause-actions">
+                    <button className="primary-action" onClick={resume}>
+                      Resume mission <ChevronsRight />
+                    </button>
+                    <button className="secondary-action" onClick={() => setPauseSettings(true)}>
+                      <Settings /> Settings
+                    </button>
+                    <button
+                      className="secondary-action"
+                      onClick={() => {
+                        if (checkpoint) setSave(clearCheckpoint(save));
+                        deploy();
+                      }}
+                    >
+                      <RotateCcw /> Restart from beginning
+                    </button>
+                    <button className="secondary-action" onClick={title}>
+                      <ArrowLeft /> Return to menu
+                    </button>
+                  </div>
+                </>
               )}
             </div>
           </dialog>
         )}
       </main>
     );
-  }
 
   return (
-    <main className="command-screen">
-      <div className="command-art" style={{ backgroundImage: `url(${mission.art})` }} aria-hidden="true" /><div className="command-vignette" aria-hidden="true" /><div className="scanlines" aria-hidden="true" />
-      <Header onTitle={() => setScreen('title')} />
-
+    <main className={`command-screen ${screen === 'title' ? 'home' : 'subscreen'}`}>
+      <div
+        className="command-art"
+        aria-hidden="true"
+        style={{
+          backgroundImage: `url("${screen === 'setup' ? mission.art : './game-assets/dead-harvest.webp'}")`,
+        }}
+      />
+      <div className="command-shade" aria-hidden="true" />
       {screen === 'title' && (
-        <section className="title-panel" aria-label="Game menu">
-          <div className="operation-code">{mission.operation} · {mission.name}</div>
-          <h1>Leave nothing<br /><em>infected.</em></h1>
-          <p className="mission-line">{mission.briefing}</p>
-          <div className="campaign-select" aria-label="Campaign missions">
-            {MISSION_ORDER.map((id, index) => {
-              const entry = MISSIONS[id]; const unlocked = isMissionUnlocked(save, id); const complete = save.completedMissions.includes(id);
-              return <button key={id} disabled={!unlocked} className={`${missionId === id ? 'active' : ''} ${complete ? 'complete' : ''}`} onClick={() => setMissionId(id)}><span>{String(index + 1).padStart(2, '0')}</span><b>{entry.name}</b><small>{complete ? 'SECURED' : unlocked ? entry.location : 'LOCKED'}</small>{!unlocked && <LockKeyhole size={14} />}</button>;
-            })}
-          </div>
-          <div className="action-row wrap-actions">
-            <button className="primary-action" onClick={() => setScreen('setup')}>{checkpointAvailable ? 'Resume operation' : 'Begin extermination'} <span>↗</span></button>
-            {checkpointAvailable && (
-              <button
-                className="secondary-action"
-                onClick={() => {
-                  setSave(clearCheckpoint(save));
-                  setNotice('CHECKPOINT DISCARDED · FRESH OPERATION READY');
-                  window.setTimeout(() => setNotice(''), 3500);
+        <>
+          <div className="embers" aria-hidden="true">
+            {Array.from({ length: 24 }, (_, i) => (
+              <i
+                key={i}
+                style={{
+                  left: 35 + ((i * 37) % 65) + '%',
+                  bottom: ((i * 23) % 42) + '%',
+                  animationDelay: -i * 1.4 + 's',
+                  animationDuration: 4 + (i % 7) + 's',
                 }}
-                title="Discard saved checkpoint and begin from the mission outset"
-              >
-                <RotateCcw size={16} /> Restart operation
+              />
+            ))}
+          </div>
+          <header className="command-header">
+            <div className="brand">
+              <img src="./insignia.svg" alt="" />
+              <span>
+                Joint Containment
+                <br />
+                Command
+              </span>
+            </div>
+            <div className="utilities">
+              <button className="icon-action" title="Share game" aria-label="Share game" onClick={share}>
+                <Share2 size={19} />
               </button>
-            )}
-            <button className="secondary-action" onClick={() => setScreen('armory')}><ShoppingCart size={18} /> Armory</button>
-            <button className="icon-action" onClick={() => setScreen('settings')} aria-label="Settings"><Settings size={20} /></button>
-          </div>
-          <div className="intel-strip">
-            <div><Shield size={16} /><span><b>{save.points}</b> supply points</span></div>
-            <div><Skull size={16} /><span><b>{save.lifetimeKills}</b> exterminated</span></div>
-            <div><Radio size={16} /><span><b>{save.clears}</b> clear{save.clears === 1 ? '' : 's'}</span></div>
-          </div>
-          {notice && <div className="unlock-notice"><LockKeyhole size={18} /> {notice}</div>}
-        </section>
+              <button
+                className="icon-action"
+                title={save.settings.muted ? 'Enable sound' : 'Mute sound'}
+                aria-label={save.settings.muted ? 'Enable sound' : 'Mute sound'}
+                onClick={() =>
+                  setSave({ ...save, settings: { ...save.settings, muted: !save.settings.muted } })
+                }
+              >
+                {save.settings.muted ? <VolumeX size={21} /> : <Volume2 size={21} />}
+              </button>
+              {document.fullscreenEnabled && (
+                <button
+                  className="icon-action"
+                  title="Full screen"
+                  aria-label={full ? 'Exit full screen' : 'Enter full screen'}
+                  onClick={toggleFull}
+                >
+                  {full ? <Minimize size={19} /> : <Maximize size={19} />}
+                </button>
+              )}
+            </div>
+          </header>
+          <section className="title-panel" aria-label="Main menu">
+            <h1>
+              <img
+                src="./game-assets/title.webp"
+                width="2240"
+                height="840"
+                alt="Extermination Protocol"
+                fetchPriority="high"
+              />
+            </h1>
+            <nav className="menu" aria-label="Game">
+              <button className="primary-action" onClick={() => setScreen('setup')}>
+                <Crosshair /> {checkpoint ? 'Resume campaign' : 'Play campaign'}{' '}
+                <ChevronsRight className="next" />
+              </button>
+              <button onClick={() => setScreen('armory')}>
+                <Package /> Armory
+              </button>
+              <button onClick={() => setScreen('manual')}>
+                <BookOpen /> Field manual
+              </button>
+              <button onClick={() => setScreen('settings')}>
+                <Settings /> Settings
+              </button>
+            </nav>
+          </section>
+          <footer className="command-footer">
+            <div className="stats">
+              <div>
+                <Shield />
+                <b>{save.points}</b> Supply points
+              </div>
+              <div>
+                <Skull />
+                <b>{save.lifetimeKills}</b> Kills
+              </div>
+              <div>
+                <Trophy />
+                <b>{save.clears}</b> Clears
+              </div>
+            </div>
+            <button className="operation" onClick={() => setScreen('setup')}>
+              <Radar />
+              <span>
+                <small>{mission.operation}</small>
+                {mission.name}
+              </span>
+              <ChevronRight size={17} />
+            </button>
+          </footer>
+        </>
       )}
 
       {screen === 'setup' && (
-        <Panel title="Deployment" kicker="Squad configuration" onBack={() => setScreen('title')}>
-          <p className="panel-copy"><b>{mission.name}:</b> {mission.objective}. Choose how the strike team enters the exclusion zone.</p>
-          {checkpointAvailable && (
+        <Panel title="Deployment" kicker="Campaign" onBack={title} kind="setup">
+          <fieldset className="mission-list" aria-label="Select mission">
+            {MISSION_ORDER.map((id, index) => {
+              const info = MISSIONS[id],
+                unlocked = isMissionUnlocked(save, id);
+              return (
+                <button
+                  key={id}
+                  disabled={!unlocked}
+                  aria-pressed={missionId === id}
+                  style={{ backgroundImage: `url("${info.art}")` }}
+                  onClick={() => setMission(id)}
+                >
+                  <small>
+                    0{index + 1}
+                    {unlocked ? save.completedMissions.includes(id) ? <Check /> : null : <LockKeyhole />}
+                  </small>
+                  <b>{info.name}</b>
+                </button>
+              );
+            })}
+          </fieldset>
+          <div className="briefing">
+            <span className="eyebrow">{mission.location}</span>
+            <p>{mission.briefing}</p>
+          </div>
+          {checkpoint && (
             <div className="checkpoint-banner">
-              <div>
-                <span className="eyebrow">FIELD CHECKPOINT DETECTED</span>
-                <p>Objective progress: {save.checkpoint?.completedObjectives ?? save.checkpoint?.destroyedNests ?? 0} / {mission.objectiveCount} secured</p>
-              </div>
-              <button
-                type="button"
-                className="secondary-action small-action"
-                onClick={() => {
-                  setSave(clearCheckpoint(save));
-                  setNotice('CHECKPOINT DISCARDED');
-                  window.setTimeout(() => setNotice(''), 2500);
-                }}
-              >
-                <RotateCcw size={14} /> Discard Checkpoint
+              <span>
+                <Check size={16} /> Checkpoint · {config.completed.length} of 3 objectives complete
+              </span>
+              <button className="text-action" onClick={() => setSave(clearCheckpoint(save))}>
+                <RotateCcw size={15} /> Discard
               </button>
             </div>
           )}
-          <ChoiceRow label="Operators">
-            <Choice active={players === 1} onClick={() => setPlayers(1)} icon={<Shield size={19} />} title="Solo + AI" detail="Your partner acts independently" />
-            <Choice active={players === 2} onClick={() => setPlayers(2)} icon={<Users size={19} />} title="Local co-op" detail="Keyboard and gamepads" />
-          </ChoiceRow>
-          {players === 1 && <ChoiceRow label="Your specialist">
-            <Choice active={soloRole === 'heavy'} onClick={() => setSoloRole('heavy')} title="Heavy" detail="135 HP · deployable turret" />
-            <Choice active={soloRole === 'scout'} onClick={() => setSoloRole('scout')} title="Scout" detail="Fast · active camouflage" />
-          </ChoiceRow>}
-          <ChoiceRow label="Threat level">
-            {(['easy', 'normal', 'hard'] as Difficulty[]).map((value) => <button key={value} className={`difficulty-choice ${difficulty === value ? 'active' : ''}`} onClick={() => setDifficulty(value)}>{value}</button>)}
+          <div className="choices">
+            <ChoiceRow label="Squad">
+              <Choice
+                active={players === 1}
+                onClick={() => setPlayers(1)}
+                icon={<Shield />}
+                title="Solo + AI"
+                detail="With a computer partner"
+              />
+              <Choice
+                active={players === 2}
+                onClick={() => setPlayers(2)}
+                icon={<Users />}
+                title="Local co-op"
+                detail="Keyboard or gamepads"
+              />
+            </ChoiceRow>
+            {players === 1 ? (
+              <ChoiceRow label="Your specialist">
+                <Choice
+                  active={soloRole === 'heavy'}
+                  onClick={() => setSoloRole('heavy')}
+                  title="Heavy"
+                  detail="Deployable turret"
+                />
+                <Choice
+                  active={soloRole === 'scout'}
+                  onClick={() => setSoloRole('scout')}
+                  title="Scout"
+                  detail="Active camouflage"
+                />
+              </ChoiceRow>
+            ) : (
+              <div className="co-op-info">
+                <span className="choice-label">Specialists</span>
+                <p>P1 Heavy · P2 Scout</p>
+                <small>P2 uses the arrow keys and number pad, or a second controller.</small>
+              </div>
+            )}
+          </div>
+          <ChoiceRow label="Difficulty">
+            {(['easy', 'normal', 'hard'] as const).map((level) => (
+              <button
+                key={level}
+                className="level"
+                aria-pressed={difficulty === level}
+                onClick={() => setDifficulty(level)}
+              >
+                {level}
+              </button>
+            ))}
           </ChoiceRow>
           <div className="loadout-preview">
-            {deploymentInventories.map((inventory, index) => <div key={index}><span>P{index + 1} LOADOUT</span><b>{inventory.loadout.map((weapon) => WEAPONS[weapon].shortName).join(' · ')}</b></div>)}
+            {config.inventories.map((gear, index) => (
+              <span key={index}>
+                P{index + 1} <b>{gear.loadout.map((w) => WEAPONS[w].shortName).join(' / ')}</b>
+              </span>
+            ))}
           </div>
-          <button className="primary-action deploy-action" onClick={deploy}>Deploy squad <span>→</span></button>
+          <button className="primary-action deploy-action" onClick={deploy}>
+            <Crosshair />
+            {checkpoint ? 'Deploy from checkpoint' : 'Deploy squad'} <ChevronsRight className="next" />
+          </button>
         </Panel>
       )}
 
       {screen === 'armory' && (
-        <Panel title="Field Armory" kicker={`${save.points} supply points available`} onBack={() => setScreen('title')} wide>
+        <Panel
+          title="Field armory"
+          kicker={`${save.points} supply points available`}
+          onBack={title}
+          kind="wide"
+        >
           <div className="armory-layout">
-            <section><h3>Squad upgrades</h3><div className="upgrade-grid">
-              {upgradeTracks.map(([track, name, description]) => {
-                const level = save.upgrades[track]; const cost = upgradeCost(level);
-                return <button key={track} className="upgrade-card" disabled={cost === null || save.points < cost} onClick={() => setSave(purchaseUpgrade(save, track))}><span>{name}</span><small>{description}</small><b>LV {level}/3 {cost !== null && `· ${cost} PTS`}</b></button>;
-              })}
-            </div></section>
-            <section><h3>Weapon mastery & loadouts</h3><p className="armory-hint">Select up to four owned weapons for each operator.</p><div className="weapon-list">
-              {(Object.keys(WEAPONS) as WeaponId[]).map((weapon) => {
-                const definition = WEAPONS[weapon]; const owned = save.inventories.some((inventory) => inventory.unlocked.includes(weapon)); const level = save.upgrades.weapons[weapon]; const cost = upgradeCost(level);
-                return <div className={`weapon-row ${owned ? '' : 'locked'}`} key={weapon}><div><b>{definition.shortName}</b><span>{definition.name}</span></div><span className="ammo-label">DMG {definition.damage}</span><div className="operator-toggles">{([0,1] as const).map((index) => <button key={index} disabled={!save.inventories[index].unlocked.includes(weapon)} className={save.inventories[index].loadout.includes(weapon) ? 'equipped' : ''} onClick={() => toggleLoadout(index, weapon)}>P{index + 1}</button>)}</div><button className="mastery-button" disabled={!owned || cost === null || save.points < cost} onClick={() => setSave(purchaseWeaponUpgrade(save, weapon))}>{owned ? cost === null ? 'MAX' : `UPGRADE ${cost}` : 'LOCKED'}</button></div>;
-              })}
-            </div></section>
+            <section>
+              <h3>Squad upgrades</h3>
+              <div className="upgrade-grid">
+                {upgradeTracks.map(([track, name, description]) => {
+                  const level = save.upgrades[track];
+                  const cost = upgradeCost(level);
+                  return (
+                    <button
+                      key={track}
+                      className="upgrade-card"
+                      disabled={cost === null || save.points < cost}
+                      onClick={() => setSave(purchaseUpgrade(save, track))}
+                    >
+                      <span>{name}</span>
+                      <small>{description}</small>
+                      <b>
+                        LV {level}/3 {cost !== null && `· ${cost} PTS`}
+                      </b>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+            <section>
+              <h3>Weapon mastery & loadouts</h3>
+              <p className="armory-hint">
+                Select up to four weapons per operator. Each upgrade adds 10% damage.
+              </p>
+              <div className="weapon-list">
+                {(Object.keys(WEAPONS) as WeaponId[]).map((weapon) => {
+                  const definition = WEAPONS[weapon];
+                  const owned = save.inventories.some((inventory) =>
+                    inventory.unlocked.includes(weapon),
+                  );
+                  const level = save.upgrades.weapons[weapon];
+                  const cost = upgradeCost(level);
+                  return (
+                    <div className={`weapon-row ${owned ? '' : 'locked'}`} key={weapon}>
+                      <div>
+                        <b>{definition.shortName}</b>
+                        <span>{definition.name}</span>
+                      </div>
+                      <span className="ammo-label">
+                        DMG {Math.round(definition.damage * (1 + level * 0.1))}
+                      </span>
+                      <div className="operator-toggles">
+                        {([0, 1] as const).map((index) => (
+                          <button
+                            key={index}
+                            aria-label={`P${index + 1} · ${definition.name}`}
+                            aria-pressed={save.inventories[index].loadout.includes(weapon)}
+                            disabled={!save.inventories[index].unlocked.includes(weapon)}
+                            className={
+                              save.inventories[index].loadout.includes(weapon) ? 'equipped' : ''
+                            }
+                            onClick={() => toggleLoadout(index, weapon)}
+                          >
+                            P{index + 1}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        className="mastery-button"
+                        aria-label={`${definition.name} · Level ${level} of 3${owned && cost ? ', upgrade for ' + cost + ' points' : ''}`}
+                        disabled={!owned || cost === null || save.points < cost}
+                        onClick={() => setSave(purchaseWeaponUpgrade(save, weapon))}
+                      >
+                        {owned ? (cost === null ? 'MAX' : `UPGRADE ${cost}`) : 'LOCKED'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           </div>
         </Panel>
       )}
-
       {screen === 'settings' && (
-        <Panel title="Tactical Settings" kicker="Accessibility & controls" onBack={() => setScreen('title')}>
-          <SettingsPanel save={save} onChange={(next) => {
-            setSave(next);
-            if (!isMissionUnlocked(next, missionId)) setMissionId(MISSION_ORDER[0]);
-          }} />
+        <Panel title="Settings" kicker="Controls & accessibility" onBack={title}>
+          <SettingsPanel
+            save={save}
+            onChange={(next) => {
+              setSave(next);
+              if (!isMissionUnlocked(next, missionId)) setMission(MISSION_ORDER[0]);
+            }}
+          />
+        </Panel>
+      )}
+      {screen === 'manual' && (
+        <Panel title="Field manual" kicker="Mission briefing" onBack={title} kind="manual">
+          <FieldManual settings={save.settings} />
+          <button className="primary-action deploy-action" onClick={() => setScreen('setup')}>
+            Choose mission <ArrowRight className="next" />
+          </button>
         </Panel>
       )}
 
       {screen === 'results' && outcome && (
-        <Panel title={outcome.won ? 'Area Secured' : 'Squad Overrun'} kicker={outcome.won ? `${MISSIONS[outcome.missionId].boss.name} terminated` : 'Supplies recovered · ammunition restored'} onBack={() => setScreen('title')}>
-          <div className={`result-emblem ${outcome.won ? 'won' : ''}`}><Crosshair size={38} /><b>{outcome.score}</b><span>TEAM POINTS</span></div>
-          <div className="results-grid">{[0,1].map((index) => <div key={index}><span>P{index + 1} · {index === 0 ? (players === 1 ? soloRole : 'heavy') : (players === 1 ? (soloRole === 'heavy' ? 'scout' : 'heavy') : 'scout')}</span><b>{outcome.kills[index]} kills</b><small>{outcome.revives[index]} revives · {outcome.accuracy[index]}% accuracy</small></div>)}</div>
-          {outcome.won && outcome.missionId === 'dead-harvest' && <div className="reward-line"><LockKeyhole size={18} /><span><b>VX DISINTEGRATOR</b> {rewardFirstClear ? 'unlocked with one energy cell' : 'energy cells recovered'}</span></div>}
-          {outcome.won && outcome.missionId === 'broken-convoy' && <div className="reward-line"><Radio size={18} /><span><b>LABORATORY COORDINATES</b> Zero Hour unlocked</span></div>}
-          {outcome.won && outcome.missionId === 'zero-hour' && <div className="reward-line"><LockKeyhole size={18} /><span><b>XM-8 MINIGUN</b> {rewardFirstClear ? 'unlocked for mission replay' : 'ammunition recovered'}</span></div>}
-          <div className="action-row wrap-actions"><button className="primary-action" onClick={() => setScreen('setup')}>Redeploy <span>→</span></button><button className="secondary-action" onClick={() => setScreen('armory')}>Visit armory</button></div>
+        <Panel
+          title={outcome.won ? 'Squad extracted' : 'Squad overrun'}
+          kicker={MISSIONS[outcome.missionId].name + ' / ' + timestamp(outcome.elapsed)}
+          onBack={title}
+        >
+          <div className="tally">
+            <Skull />
+            <b>{outcome.score}</b> Supply points earned{' '}
+          </div>
+          <div className="results-grid">
+            {outcome.kills.map((count, i) => (
+              <div key={i}>
+                <span>
+                  {players === 1 && i ? 'AI' : 'P' + (i + 1)} ·{' '}
+                  {(players === 2 || soloRole === 'heavy') === (i === 0) ? 'Heavy' : 'Scout'}
+                </span>
+                <b>{count} kills</b>
+                <small>
+                  {outcome.revives[i]} revives · {outcome.accuracy[i]}% accuracy
+                </small>
+              </div>
+            ))}
+          </div>
+          <p className="reward-line">
+            {outcome.won
+              ? outcome.missionId === 'dead-harvest'
+                ? firstClear
+                  ? 'VX Disintegrator unlocked. Equip it in the armory.'
+                  : 'Four VX energy cells recovered.'
+                : outcome.missionId === 'broken-convoy'
+                  ? 'Laboratory coordinates secured. Zero Hour is open.'
+                  : firstClear
+                    ? 'Campaign complete. XM-8 minigun unlocked for replay.'
+                    : 'XM-8 ammunition recovered.'
+              : checkpoint
+                ? 'Ammunition restored. Your checkpoint is ready.'
+                : 'Ammunition restored. Regroup and try again.'}
+          </p>
+          <div className="action-row">
+            <button className="primary-action" onClick={() => setScreen('setup')}>
+              {outcome.won && outcome.missionId !== 'zero-hour' ? 'Next mission' : 'Redeploy'}{' '}
+              <ArrowRight />
+            </button>
+            <button className="secondary-action" onClick={() => setScreen('armory')}>
+              <Package /> Armory
+            </button>
+          </div>
         </Panel>
       )}
-
-      <footer className="command-footer"><span>{mission.location.toUpperCase()} · CAMPAIGN {save.completedMissions.length}/3</span><span>LOCAL SAVE · {save.bestMissionScore.toString().padStart(4, '0')} BEST SCORE</span></footer>
+      {(notice || ephemeral) && (
+        <output className="toast">
+          {notice || 'Storage unavailable · Progress lasts until this tab closes'}
+        </output>
+      )}
+      {copyURL && (
+        <div className="share-fallback">
+          <label>
+            Game link
+            <input readOnly value={gameUrl} onFocus={(e) => e.target.select()} />
+          </label>
+          <button className="icon-action" aria-label="Close" onClick={() => setCopyURL(false)}>
+            <X />
+          </button>
+        </div>
+      )}
     </main>
   );
 }
 
-function Header({ onTitle }: { onTitle: () => void }) {
-  return <header className="command-header"><button className="brand-lockup brand-button" onClick={onTitle}><span className="brand-mark"><Crosshair size={17} strokeWidth={2.4} /></span><span><span className="eyebrow">Joint Containment Command</span><span className="wordmark">EXTERMINATION PROTOCOL</span></span></button><div className="status-chip"><span /> Outbreak level: critical</div></header>;
-}
-
-function Panel({ title, kicker, onBack, wide, children }: { title: string; kicker: string; onBack: () => void; wide?: boolean; children: React.ReactNode }) {
-  return <section className={`game-panel ${wide ? 'wide' : ''}`}><button className="back-button" onClick={onBack}><ChevronLeft size={17} /> Back</button><span className="eyebrow">{kicker}</span><h2>{title}</h2>{children}</section>;
-}
-
-function ChoiceRow({ label, children }: { label: string; children: React.ReactNode }) { return <div className="choice-section"><span className="choice-label">{label}</span><div className="choice-row">{children}</div></div>; }
-
-function Choice({ active, onClick, icon, title, detail }: { active: boolean; onClick: () => void; icon?: React.ReactNode; title: string; detail: string }) {
-  return <button className={`choice-card ${active ? 'active' : ''}`} onClick={onClick}>{icon}<span><b>{title}</b><small>{detail}</small></span></button>;
-}
-
-function SettingsPanel({ save, onChange, inMission = false }: { save: SaveGameV1; onChange: (save: SaveGameV1) => void; inMission?: boolean }) {
-  const [authCode, setAuthCode] = useState('');
-  const [authNotice, setAuthNotice] = useState<{ text: string; error?: boolean } | null>(null);
-  const [confirmReset, setConfirmReset] = useState(false);
-
-  const update = <K extends keyof SaveGameV1['settings']>(key: K, value: SaveGameV1['settings'][K]) => onChange({ ...save, settings: { ...save.settings, [key]: value } });
-  const checks = [['screenShake','Screen shake'],['flashes','Bright flashes'],['blood','Stylized blood'],['colorSafe','Color-safe markers'],['subtitles','Radio subtitles']] as const;
-  const bindingRows: Array<[keyof KeyBindings, string]> = [
-    ['p1Up','P1 up'],['p1Down','P1 down'],['p1Left','P1 left'],['p1Right','P1 right'],['p1Fire','P1 fire'],['p1Ability','P1 ability'],['p1Revive','P1 revive'],
-    ['p2Up','P2 up'],['p2Down','P2 down'],['p2Left','P2 left'],['p2Right','P2 right'],['p2Fire','P2 fire'],['p2Ability','P2 ability'],['p2Revive','P2 revive'],
-  ];
-  const bind = (key: keyof KeyBindings, value: string) => update('bindings', { ...save.settings.bindings, [key]: value });
-
-  const handleAuthSubmit = (e: React.SyntheticEvent) => {
-    e.preventDefault();
-    if (authCode.trim().toUpperCase() === 'DUST2DUST') {
-      onChange(unlockDisintegrator(save));
-      setAuthNotice({ text: 'CLASSIFIED WEAPON AUTHORIZED · VX DISINTEGRATOR' });
-      setAuthCode('');
-    } else {
-      setAuthNotice({ text: 'CLEARANCE REJECTED · INVALID CODE', error: true });
-    }
-  };
-
+function Panel({
+  title,
+  kicker,
+  onBack,
+  kind = '',
+  children,
+}: {
+  title: string;
+  kicker: string;
+  onBack: () => void;
+  kind?: string;
+  children: ReactNode;
+}) {
   return (
-    <div className="settings-list">
-      <div className="setting-row">
-        <span><b>Aim assist range</b><small>Auto-target acquisition distance</small></span>
-        <input aria-label="Aim assist range" type="range" min="0.7" max="1.25" step="0.05" value={save.settings.aimAssist} onChange={(event) => update('aimAssist', Number(event.target.value))} />
-        <output>{Math.round(save.settings.aimAssist * 100)}%</output>
-      </div>
-      <div className="setting-row">
-        <span><b>Interface scale</b><small>Mission HUD size</small></span>
-        <input aria-label="Interface scale" type="range" min="0.8" max="1.25" step="0.05" value={save.settings.uiScale} onChange={(event) => update('uiScale', Number(event.target.value))} />
-        <output>{Math.round(save.settings.uiScale * 100)}%</output>
-      </div>
-      <div className="setting-row">
-        <span><b>Combat sound</b><small>Weapons, impacts, and alerts</small></span>
-        <input aria-label="Combat sound volume" type="range" min="0" max="1" step="0.05" value={save.settings.soundVolume} onChange={(event) => update('soundVolume', Number(event.target.value))} />
-        <output>{Math.round(save.settings.soundVolume * 100)}%</output>
-      </div>
-      <div className="setting-row">
-        <span><b>Threat music</b><small>Adaptive battlefield pulse</small></span>
-        <input aria-label="Threat music volume" type="range" min="0" max="1" step="0.05" value={save.settings.musicVolume} onChange={(event) => update('musicVolume', Number(event.target.value))} />
-        <output>{Math.round(save.settings.musicVolume * 100)}%</output>
-      </div>
-      {checks.map(([key, label]) => (
-        <label className="setting-row" key={key} htmlFor={`setting-${key}`}>
-          <span><b>{label}</b></span>
-          <input
-            id={`setting-${key}`}
-            aria-label={label}
-            type="checkbox"
-            checked={save.settings[key]}
-            onChange={(event) => update(key, event.target.checked)}
-          />
-        </label>
-      ))}
-
-      <div className="controls-reference">
-        <h3>Keyboard bindings</h3>
-        <p>Click a key, then press its replacement. Weapon slots remain <kbd>1–4</kbd>.</p>
-        <div className="binding-grid">
-          {bindingRows.map(([key, label]) => (
-            <div key={key}>
-              <span>{label}</span>
-              <BindingButton label={label} value={save.settings.bindings[key]} onBind={(value) => bind(key, value)} />
-            </div>
-          ))}
+    <section className={`game-panel ${kind}`} aria-label={title}>
+      <div className="panel-header">
+        <div>
+          <span className="eyebrow">{kicker}</span>
+          <h2>{title}</h2>
         </div>
-        <p><Gamepad2 size={15} /> Gamepad: left stick, A fire, B ability, X revive, D-pad weapons</p>
+        <button className="back-button" onClick={onBack}>
+          <ArrowLeft size={17} /> Back
+        </button>
       </div>
-
-      {!inMission && (
-        <>
-          <div className="auth-box">
-            <h4>Command Clearance</h4>
-            <p>Enter tactical override or classified authorization codes.</p>
-            <form className="auth-form" onSubmit={handleAuthSubmit}>
-              <input
-                className="auth-input"
-                aria-label="Command clearance code"
-                placeholder="ENTER CLEARANCE CODE"
-                value={authCode}
-                onChange={(e) => {
-                  setAuthCode(e.target.value);
-                  if (authNotice) setAuthNotice(null);
-                }}
-              />
-              <button type="submit" className="auth-submit">Authorize</button>
-            </form>
-            {authNotice && (
-              <div className={`auth-feedback ${authNotice.error ? 'error' : ''}`}>
-                {authNotice.text}
-              </div>
-            )}
-          </div>
-
-          <div className="danger-section">
-            <h4>Campaign Data</h4>
-            <p>Reset all campaign progress, weapon masteries, and supply points. Custom keyboard bindings and accessibility settings are preserved.</p>
-            {!confirmReset ? (
-              <button
-                type="button"
-                className="danger-button"
-                onClick={() => setConfirmReset(true)}
-              >
-                Reset Campaign Progress
-              </button>
-            ) : (
-              <div className="action-row" style={{ marginTop: '8px' }}>
-                <button
-                  type="button"
-                  className="danger-button"
-                  onClick={() => {
-                    onChange(resetSave(true, save));
-                    setConfirmReset(false);
-                  }}
-                >
-                  Confirm Reset Campaign
-                </button>
-                <button
-                  type="button"
-                  className="secondary-action small-action"
-                  onClick={() => setConfirmReset(false)}
-                >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-        </>
-      )}
-    </div>
+      {children}
+    </section>
+  );
+}
+function ChoiceRow({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <fieldset className="choice-section">
+      <legend className="choice-label">{label}</legend>
+      <div className="choice-row">{children}</div>
+    </fieldset>
+  );
+}
+function Choice({
+  active,
+  onClick,
+  icon,
+  title,
+  detail,
+}: {
+  active: boolean;
+  onClick: () => void;
+  icon?: ReactNode;
+  title: string;
+  detail: string;
+}) {
+  return (
+    <button className="choice-card" aria-pressed={active} onClick={onClick}>
+      {icon}
+      <span>
+        <b>{title}</b>
+        <small>{detail}</small>
+      </span>
+    </button>
   );
 }
 
-
-function BindingButton({ label, value, onBind }: { label: string; value: string; onBind: (value: string) => void }) {
-  const [listening, setListening] = useState(false);
+function FieldManual({ settings }: { settings: GameSettings }) {
+  const [device, setDevice] = useState(navigator.maxTouchPoints > 0 ? 'Touch' : 'Keyboard');
+  const keys = settings.bindings;
+  const rows =
+    device === 'Touch'
+      ? [
+          ['Move', 'Drag the left stick'],
+          ['Fire', 'Hold the crosshair'],
+          ['Ability', 'Shield'],
+          ['Interact / revive', 'Hold the hand'],
+          ['Next weapon', 'Cycle arrows'],
+        ]
+      : device === 'Gamepad'
+        ? [
+            ['Move', 'Left stick'],
+            ['Fire', 'Hold A'],
+            ['Ability', 'B'],
+            ['Interact / revive', 'Hold X'],
+            ['Weapons', 'D-pad'],
+            ['Pause', 'Start'],
+          ]
+        : [
+            ['Move', movementLabel(keys, 'p1'), movementLabel(keys, 'p2')],
+            ['Fire', keyLabel(keys.p1Fire) + ' / Click', keyLabel(keys.p2Fire)],
+            ['Ability', keyLabel(keys.p1Ability), keyLabel(keys.p2Ability)],
+            ['Interact / revive', keyLabel(keys.p1Revive), keyLabel(keys.p2Revive)],
+            ['Weapons', '1–4', 'Num 4–7'],
+            ['Pause', 'Esc', 'Esc'],
+          ];
   return (
-    <button
-      aria-label={`Change binding for ${label}, currently ${value}`}
-      className={listening ? 'listening' : ''}
-      onClick={() => setListening(true)}
-      onBlur={() => setListening(false)}
-      onKeyDown={(event) => {
-        if (!listening) return;
-        event.preventDefault();
-        if (event.code !== 'Escape') onBind(phaserKey(event.code));
-        setListening(false);
-      }}
-    >
-      {listening ? 'PRESS KEY' : value.replaceAll('_', ' ')}
-    </button>
+    <>
+      <p className="panel-copy">
+        Follow the numbered diamonds. Destroy the nests, defend the convoy or clear each reactor and hold
+        Interact. Dodge the boss’s firing line, then gather on the helipad for three seconds.
+      </p>
+      <div className="choice-row input-tabs">
+        {(
+          [
+            ['Keyboard', Keyboard],
+            ['Gamepad', Gamepad2],
+            ['Touch', Smartphone],
+          ] as const
+        ).map(([label, Icon]) => (
+          <button
+            className="level"
+            key={String(label)}
+            aria-pressed={device === label}
+            onClick={() => setDevice(String(label))}
+          >
+            <Icon size={18} />
+            {String(label)}
+          </button>
+        ))}
+      </div>
+      <table className="bindings">
+        <thead>
+          <tr>
+            <th>Action</th>
+            <th>{device === 'Keyboard' ? 'P1' : device}</th>
+            {device === 'Keyboard' && <th>P2</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row[0]}>
+              {row.map((value, column) => (
+                <td key={column}>{value}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="field-notes">
+        <p>
+          <Crosshair /> Hold Fire to auto-target visible threats. Click a target to focus your shots.
+        </p>
+        <p>
+          <Zap /> The Heavy deploys a turret. The faster Scout can disappear from enemy sight.
+        </p>
+        <p>
+          <CircleHelp /> Walk over crates for supplies. Stay near a fallen teammate and hold Interact to
+          revive them.
+        </p>
+      </div>
+    </>
   );
 }

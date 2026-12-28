@@ -1,0 +1,14 @@
+{
+  "name": "Extermination Protocol",
+  "short_name": "Extermination",
+  "description": "Fight the infected and extract your squad in an isometric survival campaign.",
+  "start_url": "./",
+  "scope": "./",
+  "background_color": "#081518",
+  "theme_color": "#081518",
+  "display": "standalone",
+  "icons": [
+    { "src": "icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "icon-512.png", "type": "image/png", "sizes": "512x512" }
+  ]
+}

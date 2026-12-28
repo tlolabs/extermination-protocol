@@ -1,6 +1,12 @@
 # Campaign art prompts
 
-The city and laboratory command-screen backgrounds were generated with OpenAI ImageGen and saved as production assets in `public/game-assets/`.
+The campaign backgrounds have PNG masters in `art/`. The web versions and main menu painting are in `public/game-assets/`. The game renders its own 3D environments, characters and effects in Godot.
+
+## Extermination Protocol title and sharing artwork
+
+The original ImageGen painting is saved as `public/game-assets/dead-harvest.webp`. The lettering and insignia are separate. The branding script lays out the title over this painting for the 1200 × 630 share card.
+
+Use case: stylized-concept. Asset type: original premium co-op zombie survival videogame title backdrop, full bleed 16:9 wide landscape 2048x1152. Artwork only, NO text anywhere. High impact, hand-painted gritty realistic graphic novel key art with visible dry-brush streaks, distressed edges, thick shadow shapes and incredibly detailed focal points. An atmospheric ruined rural industrial town at blue hour during a zombie outbreak. On the RIGHT, two striking modern special operations soldiers seen from behind in three-quarter profile looking into the scene, heavy helmeted soldier with tactical backpack and orange shoulder patch in foreground at 79% frame width with rifle barrel angled down left, a lighter scout with dark hair tied back holding a rifle at 63% width slightly farther ahead. They are prominent heroic full-body silhouettes taking up 55% of frame height, standing on raised broken pavement at an overlook. Behind them a distressed crowd of reaching infected emerges through glowing red-orange flare smoke and silhouettes of derelict trucks on a wet road leading diagonally into a valley of wrecked barns, a tall water tower and distant burning town. One dramatic evacuation helicopter in silhouette banks overhead in silver-teal backlight, bright conical searchlight piercing through mist above the horde near the upper right third at 63% width. Red-orange sparks, broken power lines, drifting embers. Cold hazy light blue-green sky against dark petrol-black shadows and pools of fiery signal orange. Strong bright rim lighting around both soldiers. Powerful graphic storytelling, deep layered perspective, graphic shapes still read at thumbnail size. Crucial asymmetrical composition: keep the entire LEFT 42% quiet very dark desaturated deep teal-black, a shadowed ruined structure, silhouetted trees or smoke with subtle textures naturally framing the left edge. All key subjects and brightness on the center-right. Bottom edge dark. Do not draw any lettering, title, logos, marks, interface elements, borders or watermarks. No gore. No existing characters.
 
 ## Broken Convoy
 

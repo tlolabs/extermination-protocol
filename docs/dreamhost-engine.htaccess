@@ -1,0 +1,18 @@
+# Optional Apache rules for the engine/ directory only.
+<IfModule mod_mime.c>
+    AddType application/wasm .wasm
+    AddType application/octet-stream .pck
+</IfModule>
+
+<IfModule mod_deflate.c>
+    <FilesMatch "\.(wasm|js)$">
+        SetOutputFilter DEFLATE
+    </FilesMatch>
+</IfModule>
+
+# Revalidate these unversioned files together. Unchanged downloads may use 304.
+<IfModule mod_headers.c>
+    <FilesMatch "\.(html|js|wasm|pck)$">
+        Header set Cache-Control "no-cache"
+    </FilesMatch>
+</IfModule>
